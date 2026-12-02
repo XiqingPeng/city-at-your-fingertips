@@ -85,7 +85,7 @@ function creditImage(source, credit) {
   return canvas;
 }
 
-export function setupStudio({ scene, renderer, camera, controls, procedural, realRoot, ground, roadMat, current, dayNight, onSceneChange, onViewChange }) {
+export function setupStudio({ scene, renderer, camera, controls, procedural, realRoot, ground, roadMat, current, dayNight, onSceneChange, onTimeChange, onViewChange }) {
   const status = $('#map-status');
   const statusFooter = status.closest('.panel-status');
   const progressBar = $('#map-progress');
@@ -378,12 +378,14 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
     button.addEventListener('click', () => applyPalette(button.dataset.palette)));
   const timeButtons = document.querySelectorAll('[data-time]');
   timeButtons.forEach(button => button.addEventListener('click', () => {
-    dayNight.set(button.dataset.time);
-    document.body.dataset.time = button.dataset.time;
+    const time = button.dataset.time;
+    dayNight.set(time);
+    document.body.dataset.time = time;
     for (const item of timeButtons) {
       item.classList.toggle('active', item === button);
       item.setAttribute('aria-pressed', String(item === button));
     }
+    onTimeChange(time);
   }));
   terrainField.addEventListener('change', () => {
     terrainPreference = terrainField.value;
