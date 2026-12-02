@@ -1,17 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { setupStudio } from './city-studio.js';
+import { resizeCityCamera, setupStudio } from './city-studio.js';
 import { setupDisplay } from './display.js';
 import { setupHandControls } from './hand-control.js';
 import { setupMusic } from './music.js';
 import { makeDayNight } from './sky.js';
-import { createTourScenes, TOUR_STOPS } from './tour-scenes.js';
-import { createTourClock } from './tour.js';
+import { createNeighborhoods } from './tour-scenes.js';
 
 const stage = document.querySelector('#scene');
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 180);
-camera.position.set(37, 37, 51);
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 360);
 const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
 renderer.setPixelRatio(0.8);
 renderer.shadowMap.enabled = true;
@@ -19,24 +17,22 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 stage.prepend(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1, 0);
 controls.enableDamping = true;
-controls.minDistance = 12;
-controls.maxDistance = 105;
+controls.minDistance = 10;
+controls.maxDistance = 140;
 controls.maxPolarAngle = Math.PI / 2.1;
-controls.update();
 
 const hemisphere = new THREE.HemisphereLight(0xf7fff5, 0x728e79, 2);
 const sun = new THREE.DirectionalLight(0xfff7dd, 2.2);
-sun.position.set(-12, 39, 18);
+sun.position.set(-32, 104, 48);
 sun.castShadow = true;
-sun.shadow.mapSize.set(1024, 1024);
-Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, far: 100 });
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, far: 250 });
 sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.00035;
 scene.add(hemisphere, sun);
 
-const neighborhoods = createTourScenes();
+const neighborhoods = createNeighborhoods();
 const procedural = neighborhoods.root;
 const realRoot = new THREE.Group();
 realRoot.visible = false;
@@ -46,11 +42,7 @@ const dayNight = makeDayNight({ scene, hemisphere, sun, procedural, stage });
 function resize() {
   const width = stage.clientWidth, height = stage.clientHeight;
   if (!width || !height) return;
-  camera.aspect = width / height;
-  // Preserve both the skyline and the width of the board on portrait screens.
-  const halfAngle = Math.max(Math.tan(THREE.MathUtils.degToRad(20)), Math.tan(THREE.MathUtils.degToRad(25)) / camera.aspect);
-  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(halfAngle));
-  camera.updateProjectionMatrix();
+  resizeCityCamera(camera, width, height);
   renderer.setSize(width, height, false);
   dayNight.resize();
 }
@@ -94,207 +86,76 @@ for (const key of ['height', 'density', 'forest']) {
 }
 const current = { ...target };
 
-// Alternate imagined neighborhoods and actual map footprints. The saved map stops
-// use the same geometry path as Explore and need no public map request to play.
-const realStops = [
-  { city: 'Tokyo', name: 'Tokyo · Shiba Park', description: 'Tokyo Tower rises above the tight street blocks around Shiba Park.' },
-  { city: 'Shanghai', name: 'Shanghai · Lujiazui', description: 'Tall towers cluster along the curving streets of Lujiazui.' },
-  { city: 'Singapore', name: 'Singapore · Marina Bay', description: 'Waterfront buildings trace the broad opening of Marina Bay.' }
-];
-const stops = TOUR_STOPS.flatMap((stop, index) => [{ ...stop, generated: index }, realStops[index]]);
-let stopIndex = 0;
-let manualMap = null;
-let userPaused = false;
-let panel = null;
-let lastPanelActivity = 0;
-const PANEL_IDLE_MS = 120_000;
-let pendingTourMap = null;
-let closingAfterSelection = false;
 let handControls;
-
-const display = setupDisplay({ onPanelChange, onTourToggle });
-const setMusicTime = setupMusic();
+const display = setupDisplay({ onMapClose: () => studio.cancelMapLoad() });
 const studio = setupStudio({
-  scene, renderer, camera, controls, procedural, realRoot,
-  ground: neighborhoods.ground, roadMat: neighborhoods.roadMat,
-  current, dayNight, onSceneChange, onTimeChange: setMusicTime,
+  scene, renderer, camera, controls, neighborhoods, realRoot, current, dayNight,
+  beforeSceneChange: beginDissolve,
+  onSceneChange(info) {
+    display.setScene(info);
+    display.closePanels();
+  },
+  onTimeChange: setupMusic(),
   onViewChange: () => handControls?.reset()
 });
-const tour = createTourClock(advance);
-function renderLabel() {
-  const stop = manualMap || stops[stopIndex];
-  display.setTour({ name: stop.name, description: stop.description, running: !userPaused && !panel, kind: manualMap ? 'map' : 'tour' });
-}
-function cancelTourRequest() {
-  if (pendingTourMap !== null) {
-    pendingTourMap = null;
-    studio.cancelMapLoad();
-  }
-}
-function hold(reason, active) {
-  if (active) cancelTourRequest();
-  tour.hold(reason, active);
-}
-function showGenerated(index) {
-  beginDissolve();
-  stopIndex = index;
-  neighborhoods.select(stops[index].generated);
-  if (studio.isReal()) studio.showGenerated({ source: 'tour' });
-  else handControls.reset();
-  renderLabel();
-}
-async function advance() {
-  if (manualMap) {
-    const matching = stops.findIndex(stop => stop.city && stop.city === manualMap.city);
-    const previous = matching >= 0 ? matching : stopIndex;
-    const next = stops[previous].city ? (previous + 1) % stops.length : previous;
-    manualMap = null;
-    showGenerated(next);
-    return;
-  }
-  const index = (stopIndex + 1) % stops.length;
-  const next = stops[index];
-  if (!next.city) { showGenerated(index); return; }
+display.setScene(neighborhoods.current);
 
-  const request = {};
-  pendingTourMap = request;
-  let shown = false;
-  try {
-    shown = await studio.showTourMap(next.city, { beforeCommit: beginDissolve });
-  } catch (error) {
-    console.error('Could not display the saved city.', error);
-  }
-  if (pendingTourMap !== request) return;
-  pendingTourMap = null;
-  if (shown) {
-    stopIndex = index;
-    renderLabel();
-  } else {
-    // A missing sample must not leave an unattended exhibit stuck on a loader.
-    showGenerated((index + 1) % stops.length);
-  }
-}
-function onPanelChange(nextPanel) {
-  const leftMapTools = panel === 'map' && nextPanel !== 'map';
-  panel = nextPanel;
-  lastPanelActivity = performance.now();
-  hold('panel', Boolean(panel));
-  if (leftMapTools && !closingAfterSelection) studio.cancelMapLoad();
-  if (panel === 'map') requestAnimationFrame(() => studio.refreshMap());
-  renderLabel();
-}
-function closeAfterSelection() {
-  closingAfterSelection = true;
-  try { display.closePanels(); } finally { closingAfterSelection = false; }
-}
-function onSceneChange(change) {
-  if (change.source === 'tour') return;
-  if (change.kind === 'map') {
-    const city = change.place?.name || change.name;
-    manualMap = {
-      city,
-      name: change.name || city || 'Selected neighborhood',
-      description: 'Buildings and streets from your ' + change.km + ' × ' + change.km + ' km OpenStreetMap selection.'
-    };
-  } else {
-    manualMap = null;
-    const index = stops[stopIndex].city ? (stopIndex + 1) % stops.length : stopIndex;
-    stopIndex = index;
-    neighborhoods.select(stops[index].generated);
-    userPaused = false;
-    tour.hold('pause', false);
-  }
-  closeAfterSelection();
-  renderLabel();
-}
-function onTourToggle() {
-  userPaused = panel ? false : !userPaused;
-  hold('pause', userPaused);
-  display.closePanels();
-  renderLabel();
-}
-renderLabel();
-
-let lastHands = null;
 const offset = new THREE.Vector3();
-const right = new THREE.Vector3();
-const up = new THREE.Vector3();
-const shift = new THREE.Vector3();
+const spherical = new THREE.Spherical();
 
-function panLimit(value, delta, min, max) {
-  // Manual panning can already be outside the hand-control bounds.
-  return THREE.MathUtils.clamp(value + delta, Math.min(value, min), Math.max(value, max)) - value;
-}
-
-function panView({ x, y }) {
-  const scale = camera.position.distanceTo(controls.target) * 1.2;
-  // Move the view opposite the mirrored preview movement, as if dragging the city.
-  right.set(1, 0, 0).applyQuaternion(camera.quaternion).multiplyScalar(x * scale);
-  up.set(0, 1, 0).applyQuaternion(camera.quaternion).multiplyScalar(y * scale);
-  shift.copy(right).add(up);
-  shift.set(
-    panLimit(controls.target.x, shift.x, -25, 25),
-    panLimit(controls.target.y, shift.y, -10, 18),
-    panLimit(controls.target.z, shift.z, -25, 25)
-  );
-  controls.target.add(shift);
-  camera.position.add(shift);
-}
-
-function applyGesture(mapped, now) {
-  if (mapped.height !== undefined) {
-    setTarget('height', mapped.height);
-    current.height = target.height;
-  } else if (mapped.state === 'greening' || mapped.state === 'building') {
-    if (studio.isReal()) return 'forest-unavailable';
-    if (mapped.forest === undefined) return;
-    setTarget('forest', mapped.forest);
-    setTarget('density', mapped.density);
-  } else if (mapped.zoomDelta !== undefined) {
+function applyGesture(mapped) {
+  if (Number.isFinite(mapped.height)) setTarget('height', mapped.height);
+  if (Number.isFinite(mapped.forest)) setTarget('forest', mapped.forest);
+  if (Number.isFinite(mapped.density)) setTarget('density', mapped.density);
+  if (mapped.orbitDelta || mapped.zoomScale) {
+    studio.leaveHomeView();
     offset.copy(camera.position).sub(controls.target);
-    const distance = THREE.MathUtils.clamp(
-      offset.length() * Math.exp(-mapped.zoomDelta * 1.8), controls.minDistance, controls.maxDistance
-    );
-    camera.position.copy(controls.target).add(offset.setLength(distance));
-  } else if (mapped.panDelta) {
-    panView(mapped.panDelta);
-  } else {
-    return;
+    spherical.setFromVector3(offset);
+    if (mapped.orbitDelta) {
+      spherical.theta += mapped.orbitDelta.azimuth;
+      spherical.phi = THREE.MathUtils.clamp(spherical.phi + mapped.orbitDelta.polar, 0.22, controls.maxPolarAngle);
+    }
+    if (mapped.zoomScale) {
+      spherical.radius = THREE.MathUtils.clamp(spherical.radius * mapped.zoomScale, controls.minDistance, controls.maxDistance);
+    }
+    spherical.makeSafe();
+    offset.setFromSpherical(spherical);
+    camera.position.copy(controls.target).add(offset);
+    camera.lookAt(controls.target);
   }
-  if (lastHands === null) hold('hands', true);
-  lastHands = now;
-  if (panel === 'hands') lastPanelActivity = now;
 }
+
+window.__cityDebug = Object.freeze({
+  getCameraState() {
+    const camOffset = new THREE.Vector3().copy(camera.position).sub(controls.target);
+    const camSpherical = new THREE.Spherical().setFromVector3(camOffset);
+    return {
+      position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      target: { x: controls.target.x, y: controls.target.y, z: controls.target.z },
+      azimuth: camSpherical.theta,
+      polar: camSpherical.phi,
+      distance: camSpherical.radius
+    };
+  },
+  getActivePlots() {
+    return neighborhoods.getActivePlots();
+  }
+});
 
 handControls = setupHandControls({
-  getScene: () => (studio.isReal()
-    ? { height: current.height }
-    : { height: current.height, forest: target.forest, density: target.density }),
+  getScene: () => studio.isReal() ? { height: target.height, forest: target.forest } : target,
   applyGesture
 });
 
-// A visitor can walk away with a drawer open. Return to the exhibit once it is idle.
-function notePanelActivity() { if (panel) lastPanelActivity = performance.now(); }
-for (const event of ['pointerdown', 'keydown', 'input', 'scroll']) {
-  document.addEventListener(event, notePanelActivity, { capture: true, passive: true });
-}
 let orbiting = false;
 controls.addEventListener('start', () => {
   orbiting = true;
   handControls.reset();
-  hold('orbit', true);
 });
-controls.addEventListener('end', () => {
-  orbiting = false;
-  hold('orbit', false);
-});
-const onVisibility = () => {
-  notePanelActivity();
+controls.addEventListener('end', () => { orbiting = false; });
+document.addEventListener('visibilitychange', () => {
   if (document.hidden) handControls.reset();
-  hold('hidden', document.hidden);
-};
-document.addEventListener('visibilitychange', onVisibility);
-onVisibility();
+});
 let previousFrame = null;
 let graphicsLost = false;
 renderer.domElement.addEventListener('webglcontextlost', event => {
@@ -302,13 +163,10 @@ renderer.domElement.addEventListener('webglcontextlost', event => {
   graphicsLost = true;
   handControls.reset();
   dissolve?.cancel();
-  hold('graphics', true);
 });
 renderer.domElement.addEventListener('webglcontextrestored', () => {
   graphicsLost = false;
   previousFrame = null;
-  notePanelActivity();
-  hold('graphics', false);
 });
 
 function animate(now) {
@@ -317,12 +175,10 @@ function animate(now) {
   const dt = previousFrame === null ? 0 : Math.min((now - previousFrame) / 1000, 0.1);
   previousFrame = now;
   if (!orbiting) handControls.track(now);
-  if (panel && !userPaused && now - lastPanelActivity > PANEL_IDLE_MS) display.closePanels();
-  if (lastHands !== null && now - lastHands > 3000) {
-    lastHands = null;
-    hold('hands', false);
+  for (const key of Object.keys(target)) {
+    const next = THREE.MathUtils.damp(current[key], target[key], 2.2, dt);
+    current[key] = Math.abs(next - target[key]) < .0001 ? target[key] : next;
   }
-  for (const key of Object.keys(target)) current[key] = THREE.MathUtils.damp(current[key], target[key], 2.2, dt);
   if (procedural.visible) neighborhoods.update(current, dt);
   studio.update();
   controls.update();

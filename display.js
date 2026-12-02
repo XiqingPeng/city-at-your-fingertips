@@ -27,7 +27,7 @@ function loadLeaflet() {
   document.head.append(stylesheet, script);
 }
 
-export function setupDisplay({ onPanelChange, onTourToggle }) {
+export function setupDisplay({ onMapClose }) {
   const app = document.querySelector('.app');
   const panels = {
     map: {
@@ -47,10 +47,6 @@ export function setupDisplay({ onPanelChange, onTourToggle }) {
   });
   const sceneName = document.querySelector('#scene-name');
   const sceneDescription = document.querySelector('#scene-description');
-  const tourButton = document.querySelector('#tour-toggle');
-  const tourAction = document.querySelector('#tour-action');
-  const tourNote = document.querySelector('#tour-note');
-  const runningNote = tourNote.textContent;
   const gestureDemo = setupGestureDemo();
   let activePanel = null;
 
@@ -62,7 +58,11 @@ export function setupDisplay({ onPanelChange, onTourToggle }) {
     if (previous) {
       previous.element.hidden = true;
       previous.toggle.setAttribute('aria-expanded', 'false');
-      if (activePanel === 'map') areaEditor.open = false;
+      if (activePanel === 'map') {
+        areaEditor.open = false;
+        document.querySelector('#advanced-controls').open = false;
+        onMapClose();
+      }
       if (activePanel === 'hands') gestureDemo.stop();
     }
     activePanel = next;
@@ -78,7 +78,6 @@ export function setupDisplay({ onPanelChange, onTourToggle }) {
       delete app.dataset.panel;
       if (restoreFocus) previous.toggle.focus({ preventScroll: true });
     }
-    onPanelChange(next);
   }
 
   function closePanels() {
@@ -95,17 +94,12 @@ export function setupDisplay({ onPanelChange, onTourToggle }) {
       closePanels();
     }
   });
-  tourButton.addEventListener('click', () => onTourToggle());
-
-  function setTour({ name, description, running }) {
+  function setScene({ name, description }) {
     if (sceneName.textContent !== name) sceneName.textContent = name;
-    if (sceneDescription.textContent !== description) sceneDescription.textContent = description;
-    const state = String(running);
-    if (tourButton.dataset.running === state) return;
-    tourButton.dataset.running = state;
-    tourAction.textContent = running ? 'Pause tour' : 'Resume tour';
-    tourNote.textContent = running ? runningNote : 'Tour paused.';
+    if (sceneDescription && sceneDescription.textContent !== description) {
+      sceneDescription.textContent = description;
+    }
   }
 
-  return { setTour, closePanels };
+  return { setScene, closePanels };
 }

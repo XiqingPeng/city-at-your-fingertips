@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { building, tree, compactParts, lanternMaterial } from './assets.js';
 
-export const TOUR_STOPS = [
+const NEIGHBORHOODS = [
   {
     id: 'canal-quarter',
     name: 'Canal Quarter',
@@ -19,7 +19,7 @@ export const TOUR_STOPS = [
   }
 ];
 
-const BASE_SIZE = 54;
+const BASE_SIZE = 72;
 const BASE_EDGE = BASE_SIZE / 2;
 const INITIAL = { height: .45, density: .82, forest: .19 };
 const box = new THREE.BoxGeometry(1, 1, 1);
@@ -76,12 +76,17 @@ function plot(district, lot) {
     treeType = Math.floor(district.random()*8)
   } = lot;
   const house = building(type, color);
+  const localBounds = new THREE.Box3().setFromObject(house);
   house.position.set(x, y, z);
   house.rotation.y = angle;
+  house.userData.buildingVariant = { type, color, regenCount: 0 };
   district.group.add(house);
   const plant = anchor ? null : plantTree(district, x, y, z, treeType);
   district.plots.push({
-    house, plant, width, depth, minHeight, heightRange,
+    house, plant, x, z, y, angle, localBounds, worldBounds: new THREE.Box3(),
+    currentType: type, currentColor: color,
+    width, depth, minHeight, heightRange, baseHeightRange: heightRange,
+    anchor: Boolean(anchor), regenCount: 0, wasCleared: false,
     rank: district.random(), forestRank: district.random(), treeSize: .92 + district.random()*.55,
     houseAmount: 0, treeAmount: 0
   });
@@ -324,6 +329,7 @@ function buildOrchard(district, roadMat) {
 
 // The outer streets meet the existing crossings, stairs and garden gates.
 function extendCanal(district, roadMat) {
+  const { detail } = district;
   for (const side of [-1, 1]) {
     const wharfZ = side * 23;
     const channelX = side > 0 ? -4 : 6;
@@ -345,6 +351,34 @@ function extendCanal(district, roadMat) {
     }
     streetlight(district.detail, x - side * .82, .03, -13.4);
     streetlight(district.detail, x - side * .82, .03, 11.55);
+
+    // The quay opens onto a market street and another bridge at each canal mouth.
+    const marketZ = side * 29.5;
+    const gardenX = channelX + side * 9;
+    bridge(detail, channelX, marketZ);
+    for (const bank of [-1, 1]) {
+      path(detail, roadMat, [[bank * 34.5, marketZ], [channelX + bank * 5.25, marketZ]], 1.65);
+      streetlight(detail, channelX + bank * 5.7, .05, marketZ + side * 1.1);
+    }
+    path(detail, roadMat, [[side * 29.4, -29.5], [side * 29.4, 29.5]], 1.45);
+    path(detail, roadMat, [[x, wharfZ], [x, marketZ]], 1.15);
+    for (const [i, frontage] of [-32, -26, -20, -15, -10, -1, 4, 12, 17, 23, 28, 33].entries()) {
+      if (Math.abs(frontage - channelX) < 6.7 || Math.abs(frontage - gardenX) < 4) continue;
+      plot(district, { x: frontage, z: side * 33, type: i % 4 === 0 ? 8 : 12,
+        width: 3.25, depth: 2.85, angle: side > 0 ? Math.PI : 0, minHeight: 1.8, heightRange: 2.7 });
+    }
+    for (const [i, z] of [-25, -20, -16.5, -9, -4.5, 8, 16, 20.5, 25].entries()) {
+      plot(district, { x: side * 32.9, z, type: i % 3 === 0 ? 6 : 12,
+        width: 2.95, depth: 3.1, angle: -side * Math.PI / 2, anchor: i === 1, minHeight: 1.6, heightRange: 2.9 });
+    }
+    for (const frontage of [-18.4, 18.6, 25.8]) {
+      plot(district, { x: frontage, z: side * 26.3, type: 8, width: 2.9, depth: 2.6, minHeight: 1.45 });
+    }
+    plantedBed(district, side * 32.8, 0, 1.7, 4.8, 7.0,
+      [[-.95,-1.8,3,1.65],[.95,-.45,1,1.18],[-.7,1.2,4,1.47],[1,2.05,7,.86]]);
+    block(detail, bench, side * 30.85, .21, 1.8, .48, .42, 1.65);
+    plantedBed(district, gardenX, 0, side * 32.8, 4.2, 3.3,
+      [[-1,.15,0,1.45],[.92,-.45,3,1.16]]);
   }
 }
 
@@ -362,12 +396,33 @@ function extendHeights(district, roadMat) {
       plot(district, { x, z: side * 24.6, type: 7, treeType: 2, width: 3, minHeight: 1.3, heightRange: 1.9 });
       streetlight(district.detail, x + 1.8, .03, endZ + side * .83);
     }
+    // Lantern-lined boulevards link the old plaza to hilltop courts.
+    const outerX = side * 29.5, outerZ = side * 29.5;
+    path(district.detail, roadMat, [[outerX, -30], [outerX, 30]], 1.5);
+    path(district.detail, roadMat, [[-34, outerZ], [34, outerZ]], 1.8);
+    path(district.detail, roadMat, [[avenueX, endZ], [avenueX, outerZ]], 1.3);
+    for (const [i, x] of [-31.5, -25.5, -19, -12.8, -6.1, 3.8, 15.9, 22.5, 30.9].entries()) {
+      plot(district, { x, z: side * 33, type: i % 4 === 0 ? 14 : 10, treeType: 2,
+        color: (i + 2) % 7, width: 3.2, depth: 3, minHeight: 1.8, heightRange: 3.8, anchor: i === 0 });
+      if (i % 2 === 0) streetlight(district.detail, x, .03, outerZ + side * 1.2);
+    }
+    for (const [i, z] of [-23.8, -17.8, -11.8, -6, .6, 6.7, 16, 22.1, 26.7].entries()) {
+      plot(district, { x: side * 33, z, type: i % 3 === 0 ? 9 : 7, treeType: 6,
+        width: 3.05, depth: 2.9, minHeight: 2.15, heightRange: 4.65, angle: -side * Math.PI / 2 });
+    }
+    for (const z of [-20.6, 8.2, 20.6]) {
+      plantedBed(district, side * 25.6, 0, z, 4.65, 3.25,
+        [[-1.25,.25,2,1.55],[.45,-.64,6,1.7],[1.4,.53,7,.96]]);
+      streetlight(district.detail, outerX - side * 1.05, .02, z);
+    }
   }
 }
 
 function extendOrchard(district) {
   const walk = [[-17,-22],[17,-22],[22,-17],[22,17],[17,22],[-17,22],[-22,17],[-22,-17],[-17,-22]];
   path(district.detail, parkPath, walk, 1.05, .055, .11);
+  const outerWalk = [[-23,-29],[23,-29],[29,-23],[29,23],[23,29],[-23,29],[-29,23],[-29,-23],[-23,-29]];
+  path(district.detail, parkPath, outerWalk, 1.55, .055, .11);
   // Garden allotments and a line of cottages back onto the perimeter walk.
   for (const side of [-1, 1]) {
     for (const [i, x] of [-16, -10, -4, 4, 10, 16].entries()) {
@@ -380,25 +435,81 @@ function extendOrchard(district) {
       plot(district, { x: side * 24.4, z, type: i % 2 ? 0 : 8, treeType: 5,
         angle: -side * Math.PI / 2, width: 2.5, depth: 2.5, minHeight: 1.1, heightRange: 1.9, anchor: i === 0 });
     }
+    for (const end of [-1, 1]) {
+      path(district.detail, parkPath, [[side * 19.5, end * 19.5], [side * 26, end * 26]], 1);
+      plantedBed(district, side * 21.2, 0, end * 25, 4.35, 4.25,
+        [[-1,-.7,5,1.5],[1,.65,5,1.3],[-1,1.25,7,.9]]);
+      streetlight(district.detail, side * 27, .05, end * 25.9);
+    }
+    for (const [i, along] of [-26, -20.7, -15.4, -10.1, -4.8, 4.8, 10.1, 15.4, 20.7, 26].entries()) {
+      plot(district, { x: along, z: side * 32.5, type: i % 3 === 0 ? 7 : 8, treeType: 5,
+        width: 3.05, depth: 2.8, minHeight: 1.45, heightRange: 2.55, angle: side > 0 ? Math.PI : 0 });
+      plot(district, { x: side * 32.5, z: along, type: i % 3 === 1 ? 8 : 0, treeType: 4,
+        width: 2.8, depth: 2.9, minHeight: 1.3, heightRange: 2.65, angle: -side * Math.PI / 2 });
+      if (i % 3 === 1) {
+        plantTree(district, along + 2, 0, side * 30.7, 5, 1.25, true);
+        plantTree(district, side * 30.7, 0, along + 2, 4, 1.45, true);
+      }
+    }
   }
+}
+
+const REGEN_TYPES = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const REGEN_COLORS = [0, 1, 2, 3, 4, 5, 6];
+
+function regenerateLot(district, lot) {
+  const typeChoices = REGEN_TYPES.filter(type => type !== lot.currentType);
+  const newType = typeChoices[Math.floor(district.random() * typeChoices.length)];
+  const colorChoices = REGEN_COLORS.filter(color => color !== lot.currentColor);
+  const newColor = colorChoices[Math.floor(district.random() * colorChoices.length)];
+  const newAngle = Math.floor(district.random() * 4) * (Math.PI / 2);
+  lot.heightRange = lot.baseHeightRange * (.85 + district.random() * .4);
+
+  district.group.remove(lot.house);
+  const nextHouse = building(newType, newColor);
+  lot.localBounds.setFromObject(nextHouse);
+  nextHouse.position.set(lot.x, lot.y, lot.z);
+  nextHouse.rotation.y = newAngle;
+  nextHouse.scale.set(lot.width, .001, lot.depth);
+  nextHouse.userData.buildingVariant = {
+    type: newType,
+    color: newColor,
+    regenCount: ++lot.regenCount
+  };
+  district.group.add(nextHouse);
+
+  lot.house = nextHouse;
+  lot.currentType = newType;
+  lot.currentColor = newColor;
+  lot.angle = newAngle;
+  lot.wasCleared = false;
 }
 
 function updateDistrict(district, state, amount) {
   const coverage = .1 + .9*state.density;
+  const heightGain = Math.pow(state.height, 1.15) * 2.4;
   for (const lot of district.plots) {
     const present = lot.rank < coverage;
     const forest = lot.forestRank < state.forest;
     const showHouse = Number(lot.plant === null || (present && !forest));
-    const showTree = Number(lot.plant !== null && present && forest);
+    // A sweep toward Nature lowers building density while planting cleared lots.
+    const showTree = Number(lot.plant !== null && forest);
     const houseAmount = THREE.MathUtils.lerp(lot.houseAmount, showHouse, amount);
     const treeAmount = THREE.MathUtils.lerp(lot.treeAmount, showTree, amount);
-    lot.houseAmount = Math.abs(showHouse-houseAmount) < .002 ? showHouse : houseAmount;
+    lot.houseAmount = Math.abs(showHouse-houseAmount) < (showHouse === 0 ? .005 : .002) ? showHouse : houseAmount;
     lot.treeAmount = Math.abs(showTree-treeAmount) < .002 ? showTree : treeAmount;
+
+    if (!lot.anchor && !showHouse && lot.houseAmount === 0) {
+      lot.wasCleared = true;
+    }
+    if (!lot.anchor && showHouse === 1 && lot.wasCleared && lot.houseAmount > 0) {
+      regenerateLot(district, lot);
+    }
 
     lot.house.visible = lot.houseAmount > 0;
     if (lot.house.visible) {
-      const height = lot.minHeight + state.height*lot.heightRange;
-      lot.house.scale.set(lot.width, height*lot.houseAmount, lot.depth);
+      const height = lot.minHeight + heightGain * lot.heightRange;
+      lot.house.scale.set(lot.width, Math.max(.001, height*lot.houseAmount), lot.depth);
     }
     if (lot.plant) {
       lot.plant.visible = lot.treeAmount > 0;
@@ -407,7 +518,7 @@ function updateDistrict(district, state, amount) {
   }
 }
 
-export function createTourScenes() {
+export function createNeighborhoods() {
   const root = new THREE.Group();
   const foundation = new THREE.Group();
   block(foundation, subsoil, 0, -.86, 0, BASE_SIZE-.65, .41, BASE_SIZE-.65);
@@ -424,7 +535,7 @@ export function createTourScenes() {
   const layouts = [[buildCanal, extendCanal], [buildHeights, extendHeights], [buildOrchard, extendOrchard]];
   const districts = layouts.map(([layout, extend], index) => {
     const group = new THREE.Group();
-    group.name = TOUR_STOPS[index].id;
+    group.name = NEIGHBORHOODS[index].id;
     const district = { group, detail: new THREE.Group(), plots: [], random: randomSource(7895+index*103) };
     layout(district, roadMat);
     extend(district, roadMat);
@@ -432,15 +543,16 @@ export function createTourScenes() {
     group.visible = index === 0;
     root.add(group);
     updateDistrict(district, state, 1);
-    return { group, plots: district.plots };
+    return { group, plots: district.plots, random: district.random };
   });
 
   let active = 0;
   return {
     root, ground, roadMat,
-    select(index) {
+    get current() { return NEIGHBORHOODS[active]; },
+    next() {
+      const index = (active + 1) % districts.length;
       const next = districts[index];
-      if (!next || index === active) return;
       districts[active].group.visible = false;
       updateDistrict(next, state, 1);
       next.group.visible = true;
@@ -451,6 +563,32 @@ export function createTourScenes() {
       state.density = current.density;
       state.forest = current.forest;
       updateDistrict(districts[active], state, 1-Math.exp(-2.9*dt));
+    },
+    getSkyline() {
+      return districts[active].plots.filter(lot => lot.house.visible).map(lot => {
+        lot.house.updateMatrix();
+        return lot.worldBounds.copy(lot.localBounds).applyMatrix4(lot.house.matrix);
+      });
+    },
+    getActivePlots() {
+      const current = districts[active];
+      return current.plots.map((lot, index) => ({
+        index,
+        districtId: current.group.name,
+        x: lot.x,
+        z: lot.z,
+        anchor: lot.anchor,
+        currentType: lot.currentType,
+        currentColor: lot.currentColor,
+        regenCount: lot.regenCount,
+        wasCleared: lot.wasCleared,
+        houseAmount: lot.houseAmount,
+        treeAmount: lot.treeAmount,
+        visible: lot.house.visible,
+        buildingVariant: lot.house.userData.buildingVariant
+          ? { ...lot.house.userData.buildingVariant }
+          : null
+      }));
     }
   };
 }

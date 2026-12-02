@@ -2,21 +2,24 @@ import * as THREE from 'three';
 import { DEFAULT_CITY_COLORS, paintCitySwatch } from './assets.js';
 import { BASE_WIDTH, MapDataError, OVERVIEW_KEY, PRESETS, SAVED_AREAS, loadLiveArea, loadPreset, makeArea, withDeadline, wrapLongitude } from './map-data.mjs';
 import { vectorFeatures } from './map-tiles.mjs';
-import { createMapModel, disposeMapModel, highlightLandmark, setMapElevation, setMapHeight } from './map-scene.js';
+import { createMapModel, disposeMapModel, highlightLandmark, setMapElevation, setMapForest, setMapHeight, setMapPalette } from './map-scene.js';
 import { getElevation } from './terrain.js';
 
 const palettes = {
   harvest: {
+    name: 'Golden Hour',
     ground: '#92b174', road: '#e4c29a', water: '#3796aa',
     ...DEFAULT_CITY_COLORS
   },
   garden: {
+    name: 'Forest Garden',
     ground: '#83a681', road: '#daccae', water: '#46989a',
     building: ['#e5bf9d', '#cf9577', '#f4dfb4', '#8ec9a8', '#e0b486', '#86bcb9', '#d5be92'],
     roof: ['#b7583c', '#dcab42', '#af625e', '#388a80', '#cd8258', '#ac6a51', '#af9450'],
     green: ['#4e8a5b', '#6ead5e', '#30775a', '#8bad58', '#a7b04c', '#3a906d']
   },
   twilight: {
+    name: 'Twilight',
     ground: '#899496', road: '#ddba9b', water: '#526c9e',
     building: ['#f2bc98', '#d9958b', '#ecccaa', '#a9a6bf', '#e6aa9e', '#92a6bd', '#d7b499'],
     roof: ['#b95b59', '#cd8745', '#ad556c', '#56728d', '#d2796d', '#8c546c', '#c18b59'],
@@ -25,11 +28,79 @@ const palettes = {
 };
 const MAP_HARVEST = {
   ground: '#96a181', road: '#ead1aa', water: '#34879d',
+  green: DEFAULT_CITY_COLORS.green,
   building: ['#e6c49d', '#d69377', '#bcc9aa', '#efdbb8', '#d7ac88', '#8fb3b4', '#d4bd98'],
   roof: ['#cd7455', '#db9b4f', '#c36a63', '#84a29e', '#d5885d', '#698f9e', '#dcab65']
 };
 const mapColors = name => name === 'harvest' ? MAP_HARVEST : palettes[name];
 const $ = selector => document.querySelector(selector);
+
+const homeDirection = new THREE.Vector3(.50, .38, .73).normalize();
+const homeRight = new THREE.Vector3(homeDirection.z, 0, -homeDirection.x).normalize();
+const homeUp = new THREE.Vector3().crossVectors(homeDirection, homeRight);
+
+export function resizeCityCamera(camera, width, height) {
+  camera.aspect = width / height;
+  // Frame the board by width until a wide, short screen needs more vertical room.
+  const halfFov = Math.max(.255, .47 / camera.aspect);
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(halfFov));
+  camera.updateProjectionMatrix();
+}
+
+export function frameCityView(camera, controls, width, topView, roofs = []) {
+  camera.up.set(0, 1, 0);
+  const halfFov = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const highest = roofs.reduce((h, box) => Math.max(h, box.max.y), 0);
+  let zoom = 1;
+  if (topView) {
+    const distance = width / (1.7 * halfFov * Math.min(1, camera.aspect));
+    const radius = Math.min(distance, controls.maxDistance);
+    zoom = radius / distance;
+    controls.target.set(0, Math.max(0, highest + width * .2 - radius), 0);
+    camera.position.set(0, controls.target.y + radius, .001);
+  } else {
+    const target = controls.target.copy(homeDirection).setY(0).normalize().multiplyScalar(width * .11);
+    target.y = Math.max(0, (highest - width * .4) / 2);
+    const vertical = halfFov * .95, horizontal = halfFov * camera.aspect * .96;
+    let upper = -Infinity, lower = Infinity, nearest = -Infinity, distance = width * 1.81;
+    const relative = new THREE.Vector3();
+    function include(x, y, z) {
+      relative.set(x, y, z).sub(target);
+      const depth = relative.dot(homeDirection), up = relative.dot(homeUp);
+      nearest = Math.max(nearest, depth);
+      distance = Math.max(distance, depth + Math.abs(relative.dot(homeRight)) / horizontal);
+      upper = Math.max(upper, up + vertical * depth);
+      lower = Math.min(lower, up - vertical * depth);
+    }
+    const edge = width / 2;
+    for (const x of [-edge, edge]) for (const z of [-edge, edge]) include(x, -1, z);
+    for (const { min, max } of roofs) {
+      include(min.x, max.y, min.z);
+      include(min.x, max.y, max.z);
+      include(max.x, max.y, min.z);
+      include(max.x, max.y, max.z);
+    }
+    // These are the upper and lower frustum planes. Shift the aim only as
+    // far as needed to fit the roofs and the board at the same time.
+    distance = Math.max(distance, (upper - lower) / (2 * vertical));
+    target.addScaledVector(homeUp, THREE.MathUtils.clamp(0, upper - vertical * distance, lower + vertical * distance));
+    if (distance > controls.maxDistance) {
+      // A skyscraper in a tiny map crop can exhaust the dolly range.
+      const focusShift = Math.max(0, nearest - controls.maxDistance * .8);
+      target.addScaledVector(homeDirection, focusShift);
+      distance -= focusShift;
+      nearest -= focusShift;
+      zoom = Math.min(1, (controls.maxDistance - nearest) / (distance - nearest));
+      distance = Math.min(distance, controls.maxDistance);
+    }
+    camera.position.copy(target).addScaledVector(homeDirection, distance);
+  }
+  if (camera.zoom !== zoom) {
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+  }
+  controls.update();
+}
 
 function download(blob, name) {
   const url = URL.createObjectURL(blob), link = document.createElement('a');
@@ -39,7 +110,7 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function copyVisibleModel(source) {
+export function copyVisibleModel(source) {
   const root = new THREE.Group();
   const copiedGeometry = new Set();
   const materials = new Map();
@@ -50,10 +121,18 @@ function copyVisibleModel(source) {
     if (!materials.has(original)) materials.set(original, new THREE.MeshBasicMaterial({ color: original.color }));
     const geometry = object.userData.terrainMutable ? object.geometry.clone() : object.geometry;
     if (geometry !== object.geometry) copiedGeometry.add(geometry);
-    const mesh = new THREE.Mesh(geometry, materials.get(original));
-    mesh.matrixAutoUpdate = false;
-    mesh.matrix.copy(object.matrixWorld);
-    root.add(mesh);
+    const count = object.isInstancedMesh ? object.count : 1;
+    for (let i = 0; i < count; i++) {
+      const mesh = new THREE.Mesh(geometry, materials.get(original));
+      mesh.matrixAutoUpdate = false;
+      if (object.isInstancedMesh) {
+        object.getMatrixAt(i, mesh.matrix);
+        mesh.matrix.premultiply(object.matrixWorld);
+      } else {
+        mesh.matrix.copy(object.matrixWorld);
+      }
+      root.add(mesh);
+    }
   });
   return {
     root,
@@ -85,7 +164,10 @@ function creditImage(source, credit) {
   return canvas;
 }
 
-export function setupStudio({ scene, renderer, camera, controls, procedural, realRoot, ground, roadMat, current, dayNight, onSceneChange, onTimeChange, onViewChange }) {
+export function setupStudio({ scene, renderer, camera, controls, neighborhoods, realRoot, current, dayNight, beforeSceneChange, onSceneChange, onTimeChange, onViewChange }) {
+  const { root: procedural, ground, roadMat } = neighborhoods;
+  const paletteButton = $('#palette-toggle');
+  const timeButton = $('#time-toggle');
   const status = $('#map-status');
   const statusFooter = status.closest('.panel-status');
   const progressBar = $('#map-progress');
@@ -100,11 +182,13 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
   const landmarkField = $('#landmark');
   const swatches = new Set();
   const presetCache = new Map(), liveCache = new Map();
-  const initial = { position: camera.position.clone(), target: controls.target.clone() };
   let palette = 'harvest', topView = false, statusVersion = 0;
   let selected = null, map = null, marker = null, rectangle = null;
   let model = null, mapJob = null, terrainJob = null;
   let terrainPreference = 'flat';
+  let homeView = true, framedHeight, framedAspect, framedElevation;
+  function leaveHomeView() { homeView = false; }
+  controls.addEventListener('start', leaveHomeView);
 
   procedural.traverse(({ material }) => {
     if (material?.userData.citySwatch) swatches.add(material);
@@ -127,48 +211,46 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
     const colors = palettes[name];
     ground.material.color.set(colors.ground);
     roadMat.color.set(colors.road);
+    procedural.traverse(({ material }) => {
+      if (material?.userData.citySwatch) swatches.add(material);
+    });
     for (const material of swatches) paintCitySwatch(material, colors);
-    const mapPalette = mapColors(name);
-    realRoot.traverse(object => {
-      const { colorRole, colorIndex } = object.userData;
-      if (!colorRole) return;
-      const value = mapPalette[colorRole];
-      object.material.color.set(colorIndex === undefined ? value : value[colorIndex]);
-    });
-    document.querySelectorAll('[data-palette]').forEach(button => {
-      const active = button.dataset.palette === name;
-      button.classList.toggle('active', active);
-      button.setAttribute('aria-pressed', String(active));
-    });
+    if (model) setMapPalette(model, mapColors(name));
+    paletteButton.dataset.palette = name;
+    $('#palette-name').textContent = colors.name;
   }
 
   function setMode(isReal) {
     procedural.visible = !isReal;
     realRoot.visible = isReal;
     terrainField.disabled = !isReal;
-    for (const id of ['density', 'forest']) {
-      const slider = $('#' + id);
-      slider.disabled = isReal;
-      slider.parentElement.style.opacity = isReal ? '.45' : '1';
-    }
+    const density = $('#density');
+    density.disabled = isReal;
+    density.parentElement.style.opacity = isReal ? '.45' : '1';
     $('#mode-hint').textContent = isReal
-      ? 'Adjust the height of the buildings in this map area.'
+      ? 'Adjust building height and tree cover in open spaces.'
       : 'Adjust the height, building density and tree cover.';
     $('#scene-kind').textContent = isReal ? 'OPENSTREETMAP' : 'GENERATED';
+    $('#imaginary').textContent = isReal ? 'Pixel City' : 'Next neighborhood';
     const sceneAttribution = $('#scene-attribution');
     if (sceneAttribution) sceneAttribution.hidden = !isReal;
     const tileAttribution = $('#tile-attribution');
     if (tileAttribution) tileAttribution.hidden = !isReal || model?.layout.source.kind !== 'vector';
   }
 
+  function frameHome() {
+    const roofs = model ? model.skyline : neighborhoods.getSkyline();
+    frameCityView(camera, controls, model ? BASE_WIDTH : ground.geometry.parameters.width, topView, roofs);
+    framedHeight = current.height;
+    framedAspect = camera.aspect;
+    framedElevation = model?.elevation;
+  }
+
   function resetView() {
+    homeView = true;
     topView = false;
     $('#toggle-view span').textContent = 'Top view';
-    controls.target.copy(initial.target);
-    const scale = procedural.visible ? ground.geometry.parameters.width / BASE_WIDTH : 1;
-    camera.position.copy(initial.position).sub(initial.target).multiplyScalar(scale).add(initial.target);
-    camera.up.set(0, 1, 0);
-    controls.update();
+    frameHome();
     onViewChange();
   }
 
@@ -178,14 +260,14 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
     mapJob = null;
     previous.controller.abort();
     setBusy(false);
-    if (previous.source === 'manual') setStatus('Map loading cancelled.');
+    setStatus('Map loading cancelled.');
   }
 
-  function beginMapJob(source) {
+  function beginMapJob() {
     cancelMapLoad();
-    const next = { source, controller: new AbortController() };
+    const next = { controller: new AbortController() };
     mapJob = next;
-    setBusy(source === 'manual');
+    setBusy(true);
     return next;
   }
 
@@ -301,22 +383,30 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
     $('#landmark-row').hidden = !model?.landmarks.length;
   }
 
-  function showGenerated({ source = 'manual' } = {}) {
+  function showGenerated() {
     cancelMapLoad();
+    beforeSceneChange();
+    if (!model) neighborhoods.next();
     clearModel();
     setLandmarkOptions();
     terrainField.value = 'flat';
     setMode(false);
-    if (source === 'manual') setStatus('');
+    setStatus('');
     resetView();
-    onSceneChange?.({ kind: 'generated', source });
+    onSceneChange(neighborhoods.current);
   }
 
-  async function showMap({ area, city, source = 'manual', beforeCommit }) {
-    const job = beginMapJob(source);
+  function updateMap() {
+    if (!model) return;
+    setMapHeight(model, .25 + Math.pow(current.height, 1.15) * 3.8);
+    setMapForest(model, current.forest);
+  }
+
+  async function showMap({ area, city }) {
+    const job = beginMapJob();
     const signal = job.controller.signal;
     const progress = message => {
-      if (mapJob === job && source === 'manual') setStatus(message);
+      if (mapJob === job) setStatus(message);
     };
     let staged, change;
     try {
@@ -342,24 +432,23 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
       progress('Building the 3D neighborhood…');
       staged = await createMapModel(layout, area, mapColors(palette), signal);
       if (mapJob !== job) return false;
-      beforeCommit?.();
-      if (mapJob !== job) return false;
+      beforeSceneChange();
       clearModel();
       model = staged;
       staged = null;
       realRoot.add(model.root);
-      setMapHeight(model, .25 + current.height * 1.7);
+      updateMap();
       setLandmarkOptions();
       setMode(true);
       applyPalette(palette);
-      terrainField.value = source === 'tour' ? 'flat' : terrainPreference;
+      terrainField.value = terrainPreference;
       resetView();
       const place = area.place;
       const name = place.neighborhood ? place.name + ' · ' + place.neighborhood : place.name;
-      if (source === 'manual') setStatus('');
+      setStatus('');
       finishMapJob(job);
       if (terrainField.value === 'terrain') applyTerrain();
-      change = { kind: 'map', source, name, place, km: area.km };
+      change = { name, description: `Buildings and streets from your ${area.km} × ${area.km} km OpenStreetMap selection.` };
     } catch (error) {
       if (mapJob === job && !signal.aborted) {
         progress(error instanceof MapDataError ? error.message : 'The map could not be loaded. Try again or adjust the square.');
@@ -370,23 +459,21 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
       if (staged) disposeMapModel(staged.root);
       finishMapJob(job);
     }
-    if (change) onSceneChange?.(change);
+    if (change) onSceneChange(change);
     return Boolean(change);
   }
 
-  document.querySelectorAll('[data-palette]').forEach(button =>
-    button.addEventListener('click', () => applyPalette(button.dataset.palette)));
-  const timeButtons = document.querySelectorAll('[data-time]');
-  timeButtons.forEach(button => button.addEventListener('click', () => {
-    const time = button.dataset.time;
+  const paletteNames = Object.keys(palettes);
+  paletteButton.addEventListener('click', () => {
+    applyPalette(paletteNames[(paletteNames.indexOf(palette) + 1) % paletteNames.length]);
+  });
+  timeButton.addEventListener('click', () => {
+    const time = document.body.dataset.time === 'night' ? 'day' : 'night';
     dayNight.set(time);
     document.body.dataset.time = time;
-    for (const item of timeButtons) {
-      item.classList.toggle('active', item === button);
-      item.setAttribute('aria-pressed', String(item === button));
-    }
+    timeButton.setAttribute('aria-pressed', String(time === 'night'));
     onTimeChange(time);
-  }));
+  });
   terrainField.addEventListener('change', () => {
     terrainPreference = terrainField.value;
     applyTerrain();
@@ -398,14 +485,12 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
   $('#toggle-view').addEventListener('click', () => {
     topView = !topView;
     if (!topView) { resetView(); return; }
-    const scale = procedural.visible ? ground.geometry.parameters.width / BASE_WIDTH : 1;
-    controls.target.set(0, 0, 0);
-    camera.position.set(.01, 72 * scale, .01);
-    controls.update();
+    homeView = true;
+    frameHome();
     onViewChange();
     $('#toggle-view span').textContent = '3D view';
   });
-  $('#imaginary').addEventListener('click', () => showGenerated());
+  $('#imaginary').addEventListener('click', showGenerated);
   $('#cancel-load').addEventListener('click', cancelMapLoad);
   function chooseSavedArea(city) {
     const preset = SAVED_AREAS[city];
@@ -531,11 +616,13 @@ export function setupStudio({ scene, renderer, camera, controls, procedural, rea
   applyPalette('harvest');
   setMode(false);
   return {
-    update() { if (model) setMapHeight(model, .25 + current.height * 1.7); },
+    update() {
+      updateMap();
+      if (homeView && (Math.abs(framedHeight - current.height) > .001 ||
+          framedAspect !== camera.aspect || framedElevation !== model?.elevation)) frameHome();
+    },
+    leaveHomeView,
     isReal: () => Boolean(model),
-    showGenerated,
-    showTourMap: (city, { beforeCommit } = {}) => showMap({ city, source: 'tour', beforeCommit }),
-    cancelMapLoad,
-    refreshMap
+    cancelMapLoad
   };
 }
