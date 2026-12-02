@@ -33,10 +33,10 @@ async function downloadModel(signal) {
 
 const hints = {
   idle: 'Show a hand. Move closer if needed.',
-  ready: 'Lift to grow. Press down to lower.',
-  lifting: 'Lift again to grow. Pause to change direction.',
-  lowering: 'Press again to lower. Pause to change direction.',
-  rest: 'Open your palm and tilt it slightly toward the camera.',
+  ready: 'Raise your open hand to grow. Lower it to shrink.',
+  lifting: 'Growing. Make a fist to hold the height.',
+  lowering: 'Lowering. Make a fist to hold the height.',
+  rest: 'Height held. Open your hand to continue.',
   ambiguous: 'Open both hands to move the view.',
   'two-hands': 'Spread or close to zoom. Move together to pan.',
   zooming: 'Zooming the view.',
