@@ -8,7 +8,10 @@ const JITTER = 0.0015;         // Per-frame palm movement below this is noise.
 const AXIS_RATIO = 1.5;        // A frame counts for one axis when it clearly dominates.
 const ARM_TRAVEL = 0.035;      // Travel that picks a direction after a pause.
 const STILL_RANGE = 0.015;
-const STILL_TIME = 600;        // Holding still this long lets the next stroke pick a new direction.
+const STILL_TIME = 600;        // Holding still this long lets the next lift or press pick a new direction.
+// Sweeps often rest at the far end before coming back, so switching between
+// trees and city needs a longer pause than switching height direction.
+const SWEEP_STILL_TIME = 900;
 const HEIGHT_GAIN = 1.1;       // Each lift of 10% of the image adds about 11% height.
 const BLEND_GAIN = 0.9;        // Each sweep of 10% of the image shifts about 9% between trees and city.
 const PAIR_MIN_SPREAD = 0.06;
@@ -88,9 +91,13 @@ export function createGestureMapper() {
 
     if (Math.abs(palm.x - single.still.x) > STILL_RANGE || Math.abs(palm.y - single.still.y) > STILL_RANGE) {
       single.still = { x: palm.x, y: palm.y, time: now };
-    } else if (now - single.still.time >= STILL_TIME && (single.vertical || single.horizontal)) {
-      rearm(palm, now);
-      return { state: 'ready' };
+    } else {
+      const quiet = now - single.still.time;
+      const vertical = single.vertical && quiet >= STILL_TIME;
+      const horizontal = single.horizontal && quiet >= SWEEP_STILL_TIME;
+      if (vertical) { single.vertical = 0; single.verticalTravel = 0; }
+      if (horizontal) { single.horizontal = 0; single.horizontalTravel = 0; }
+      if (vertical || horizontal) return { state: 'ready' };
     }
 
     const up = previous.y - palm.y;

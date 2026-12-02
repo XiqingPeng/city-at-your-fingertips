@@ -103,7 +103,7 @@ test('sweeping left adds trees and sweeping right adds city without changing hei
   for (let i = 0; i < 3; i++) { move(sim, .4, .6, 'x'); move(sim, .6, .4, 'x'); }
   assert.ok(sim.forest > .75 && sim.density < .25, sim.forest + ' / ' + sim.density);
   assert.equal(sim.height, .5);
-  sim.hold(frame([hand(.4, .5)]), 800);
+  sim.hold(frame([hand(.4, .5)]), 1000);
   for (let i = 0; i < 5; i++) { move(sim, .4, .2, 'x'); move(sim, .2, .4, 'x'); }
   assert.ok(sim.forest < .4 && sim.density > .6, sim.forest + ' / ' + sim.density);
 });
@@ -140,4 +140,16 @@ test('a brief tracking dropout keeps the stroke direction', () => {
   sim.step(frame([hand(.5, .5)]));
   move(sim, .5, .45);
   assert.ok(sim.height > before);
+});
+
+test('resting at the end of a sweep does not undo it on the way back', () => {
+  const sim = simulate();
+  sim.step(frame([hand(.4, .5)]));
+  move(sim, .4, .6, 'x');
+  sim.hold(frame([hand(.6, .5)]), 700);
+  const forest = sim.forest;
+  move(sim, .6, .4, 'x');
+  assert.equal(sim.forest, forest);
+  move(sim, .4, .6, 'x');
+  assert.ok(sim.forest > forest);
 });
