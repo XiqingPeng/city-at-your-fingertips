@@ -134,6 +134,7 @@ body[data-time="night"] .entry-buttons button:focus-visible { outline-color: #ff
 
 .entry-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -146,6 +147,59 @@ body[data-time="night"] .entry-buttons button:focus-visible { outline-color: #ff
 
 .entry-buttons button[aria-expanded="true"] { background: var(--blue); }
 .entry-buttons button:active, #tour-toggle:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--ink); }
+
+#music-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 42px;
+  min-height: 42px;
+}
+
+#music-toggle[aria-pressed="true"] { background: var(--green); }
+
+.music-symbol {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 18px;
+}
+
+#music-toggle[aria-pressed="false"] .music-symbol::after {
+  content: "";
+  position: absolute;
+  width: 19px;
+  height: 2px;
+  background: currentColor;
+  outline: 1px solid var(--white);
+  transform: rotate(-45deg);
+}
+
+.music-note {
+  width: 12px;
+  height: 14px;
+  background: currentColor;
+  clip-path: polygon(4px 0, 12px 0, 12px 6px, 10px 6px, 10px 4px, 6px 4px, 6px 14px, 0 14px, 0 10px, 4px 10px);
+}
+
+#music-state {
+  width: 5ch;
+  color: var(--muted);
+  font-size: .85em;
+  text-align: left;
+}
+
+#music-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 .workspace {
   position: relative;
@@ -635,6 +689,14 @@ body[data-time="night"] #scene { background: #1b318e; }
 }
 
 #preview-label { position: absolute; inset: 0; display: grid; place-items: center; }
+#preview-label.tracking {
+  inset: auto auto 4px 4px;
+  padding: 2px 5px;
+  background: #1b3039;
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 
 @media (hover: hover) {
   button:hover:not(:disabled) { filter: brightness(.96); }
@@ -663,9 +725,15 @@ body[data-time="night"] #scene { background: #1b318e; }
   #tour-note { width: auto; max-width: 27ch; }
 }
 
-@media (max-width: 380px) {
-  .brand-icon { display: none; }
+@media (max-width: 465px) {
   .entry-buttons { gap: 5px; }
+  #music-toggle { width: 42px; padding-inline: 0; }
+  .music-caption, #music-state, #music-toggle[data-unavailable] .music-symbol { display: none; }
+  #music-toggle[data-unavailable] #music-state { display: inline; width: auto; }
+}
+
+@media (max-width: 410px) {
+  .brand-icon { display: none; }
 }
 
 @media (orientation: portrait) and (width < 800px) {

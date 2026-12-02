@@ -346,7 +346,8 @@ test('loss, a second hand, a switch, a jump or a frame gap freeze and require a 
     move(hand, .66, .54);
     const original = hand.height;
     assert.deepEqual(hand.advance(result, elapsed), { state });
-    assert.deepEqual(hand.step(.47), { state: 'ready' });
+    assert.deepEqual(hand.step(.47), { state: state === 'two-hands' ? 'two-hands' : 'ready' });
+    if (state === 'two-hands') assert.deepEqual(hand.step(.47, {}, 300), { state: 'ready' });
     assert.equal(hand.height, original);
     hand.reset();
     assert.deepEqual(hand.step(.4), { state: 'ready' });
@@ -519,6 +520,134 @@ test('moderate open-palm recognition and straight image fingers recover a distor
     hand.worldLandmarks[0][6].z = .1;
     assert.deepEqual(simulate().advance(hand), { state });
   }
+});
+
+function angledPalm(result, index = 0) {
+  const world = result.worldLandmarks[index];
+  const x = world[5].x;
+  // The image fingers are straight. The world estimate splays the index and
+  // puts its tip towards the camera, as in an oblique MediaPipe trace.
+  world[6] = { x: x - .027, y: -.024, z: 0 };
+  world[7] = { x: x - .050, y: -.040, z: 0 };
+  world[8] = { x: x - .058, y: -.049, z: .019 };
+  result.gestures[index] = [{ categoryName: 'None', score: .78 }];
+  return result;
+}
+
+test('a straight image palm with one relaxed world fingertip can raise buildings', () => {
+  const hand = simulate();
+  const step = y => hand.advance(angledPalm(frame(y, { useWorld: true })));
+  onlyChanges(Array.from({ length: 4 }, () => step(.66)));
+  for (let i = 0; i < 4; i++) {
+    const before = hand.height;
+    onlyChanges([step(.654), step(.648), step(.642), step(.640)], 'height');
+    assert.ok(hand.height > before + .006);
+    onlyChanges([step(.645), step(.653), step(.660)]);
+  }
+});
+
+test('short losses and uncertain frames preserve a small lift through natural returns', () => {
+  for (const elapsed of [33, 67]) {
+    for (const interruption of [
+      () => ({ landmarks: [] }),
+      y => frame(y, { side: 'Left', pose: 'None', hand: flexedHand() }),
+      y => pairedFrame([[.5, y], [.74, .61]], { pose: 'None', hand: flexedHand() })
+    ]) {
+      const hand = simulate({ side: 'Left' });
+      for (let i = 0; i < 3; i++) {
+        onlyChanges([hand.step(.660, {}, elapsed), hand.advance(interruption(.660), elapsed)]);
+      }
+      for (let i = 0; i < 4; i++) {
+        const before = hand.height;
+        onlyChanges([hand.step(.654, {}, elapsed)], 'height');
+        onlyChanges([hand.advance(interruption(.647), elapsed)]);
+        onlyChanges([hand.step(.642, {}, elapsed), hand.step(.640, {}, elapsed)], 'height');
+        assert.ok(hand.height > before + .006);
+        onlyChanges([hand.step(.645, {}, elapsed), hand.step(.653, {}, elapsed), hand.step(.660, {}, elapsed)]);
+      }
+    }
+  }
+});
+
+test('overlapping detections of the same palm count once while two close palms remain inactive', () => {
+  const driver = simulate();
+  const step = (y, index = 0) => {
+    const result = pairedFrame([[.5, y], [.503, y + .002]], { side: 'Left', useWorld: true });
+    // One overlapping result can disagree about an otherwise straight pose.
+    result.gestures[1] = [{ categoryName: 'None', score: .78 }];
+    result.worldLandmarks[1][6].z = .1;
+    if (index % 2 === 0) for (const values of Object.values(result)) values.reverse();
+    return driver.advance(result);
+  };
+  onlyChanges(Array.from({ length: 5 }, () => step(.660)));
+  const events = Array.from({ length: 8 }, (_, i) => step(.660 - .012 * (i + 1), i));
+  onlyChanges(events, 'height');
+  assert.ok(driver.height > .51);
+
+  for (const options of [{}, { side: 'Left', roll: .25 }]) {
+    const close = simulate();
+    for (let i = 0; i < 12; i++) {
+      const y = .660 - .008 * i;
+      onlyChanges([close.advance(pairedFrame([[.5, y], [.513, y]], options))]);
+    }
+  }
+});
+
+test('two palms can pan and zoom through repeated brief detection or pose gaps', () => {
+  for (const elapsed of [33, 67]) {
+    for (const interrupted of [
+      positions => frame(positions[0][1], { x: positions[0][0], side: 'Left' }),
+      positions => pairedFrame(positions, { pose: 'None', hand: flexedHand() })
+    ]) {
+      const hand = simulate();
+      const start = [[.26, .65], [.65, .65]];
+      const pan = [[.34, .56], [.73, .56]];
+      const zoom = [[.24, .56], [.83, .56]];
+      const step = (from, to, i) => {
+        const positions = from.map(([x, y], index) => [
+          x + (i + 1) * (to[index][0] - x) / 13,
+          y + (i + 1) * (to[index][1] - y) / 13
+        ]);
+        const result = i % 2 ? interrupted(positions) : pairedFrame(positions);
+        const event = hand.advance(result, elapsed);
+        if (i % 2) onlyChanges([event]);
+        return event;
+      };
+      onlyChanges(Array.from({ length: 8 }, (_, i) => step(start, start, i)));
+      const moved = Array.from({ length: 13 }, (_, i) => step(start, pan, i));
+      onlyChanges(moved, 'panDelta');
+      assert.ok(moved.some(event => event.panDelta?.x > 0 && event.panDelta?.y < 0));
+      onlyChanges(Array.from({ length: 8 }, (_, i) => step(pan, pan, i)));
+      const spread = Array.from({ length: 13 }, (_, i) => step(pan, zoom, i));
+      onlyChanges(spread, 'zoomDelta');
+      assert.ok(spread.some(event => event.zoomDelta > 0));
+    }
+  }
+});
+
+test('two palms can pan when one estimate has a relaxed fingertip', () => {
+  const hand = simulate();
+  const step = (dx, dy) => hand.advance(angledPalm(
+    pairedFrame([[.25 + dx, .61 + dy], [.7 + dx, .61 + dy]], { useWorld: true }), 1
+  ));
+  onlyChanges(Array.from({ length: 5 }, () => step(0, 0)));
+  const moved = Array.from({ length: 8 }, (_, i) => step(.008 * (i + 1), -.01 * (i + 1)));
+  onlyChanges(moved, 'panDelta');
+  assert.ok(moved.some(event => event.panDelta?.x > 0 && event.panDelta?.y < 0));
+});
+
+test('an accepted pair cannot turn a briefly remaining hand into height or a fist into camera motion', () => {
+  const hand = simulate();
+  const start = [[.26, .65], [.68, .65]];
+  onlyChanges(holdPair(hand, start));
+  onlyChanges([hand.step(.63, { x: .26, side: 'Left' }), hand.step(.61, { x: .26, side: 'Left' })]);
+  onlyChanges([hand.advance(pairedFrame(start))]);
+  const closed = Array.from({ length: 10 }, (_, i) => {
+    const dy = -.01 * i;
+    return hand.advance(pairedFrame([[.26, .65 + dy], [.68, .65 + dy]], { pose: 'Closed_Fist' }));
+  });
+  assert.ok(closed.every(event => event.state === 'ambiguous'));
+  onlyChanges(closed);
 });
 
 test('opposed open palms zoom in and out without panning despite unequal travel and reordered detections', () => {

@@ -3,6 +3,7 @@ import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { setupStudio } from './city-studio.js';
 import { setupDisplay } from './display.js';
 import { setupHandControls } from './hand-control.js';
+import { setupMusic } from './music.js';
 import { makeDayNight } from './sky.js';
 import { createTourScenes, TOUR_STOPS } from './tour-scenes.js';
 import { createTourClock } from './tour.js';
@@ -112,10 +113,12 @@ let closingAfterSelection = false;
 let handControls;
 
 const display = setupDisplay({ onPanelChange, onTourToggle });
+const setMusicTime = setupMusic();
 const studio = setupStudio({
   scene, renderer, camera, controls, procedural, realRoot,
   ground: neighborhoods.ground, roadMat: neighborhoods.roadMat,
-  current, dayNight, onSceneChange, onViewChange: () => handControls?.reset()
+  current, dayNight, onSceneChange, onTimeChange: setMusicTime,
+  onViewChange: () => handControls?.reset()
 });
 const tour = createTourClock(advance);
 function renderLabel() {

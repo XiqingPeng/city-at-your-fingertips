@@ -58,6 +58,113 @@ async function checkMapStatusCleared(panel) {
   assert.equal(await panel.locator('.panel-status').boundingBox(), null);
 }
 
+const musicTracks = {
+  day: new URL('audio/canal-morning.mp3', site).href,
+  night: new URL('audio/lantern-waltz.mp3', site).href
+};
+
+async function waitForMusic(time) {
+  await page.waitForFunction(src => {
+    const audio = document.querySelector('#background-music');
+    return audio.currentSrc === src && !audio.paused && !audio.muted && audio.volume > 0 &&
+      audio.currentTime > .25 && Number.isFinite(audio.duration);
+  }, musicTracks[time], { timeout: 8_000 });
+}
+
+test('background music starts silent and can be toggled by keyboard on a narrow screen', async () => {
+  const musicRequests = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('.mp3')) musicRequests.push(request.url());
+  });
+  await page.addInitScript(() => {
+    window.cameraRequests = 0;
+    navigator.mediaDevices.getUserMedia = async () => {
+      window.cameraRequests++;
+      throw new Error('Unexpected camera request');
+    };
+  });
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openExhibit();
+  const toggle = page.getByRole('button', { name: /music/i });
+  const audio = page.locator('#background-music');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  assert.ok(await audio.evaluate(element => element.paused && !element.hasAttribute('src')));
+  assert.deepEqual(musicRequests, []);
+
+  const headerButtons = await page.locator('.topbar').getByRole('button').count();
+  for (let step = 0; step < headerButtons; step++) {
+    await page.keyboard.press('Tab');
+    if (await toggle.evaluate(button => button === document.activeElement)) break;
+  }
+  assert.ok(await toggle.evaluate(button => {
+    const { left, top, right, bottom } = button.getBoundingClientRect();
+    return button === document.activeElement && left >= 0 && right <= innerWidth &&
+      top >= 0 && bottom <= innerHeight;
+  }));
+  await page.keyboard.press('Space');
+  await waitForMusic('day');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#background-music').paused);
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+
+  await page.keyboard.press('Enter');
+  await waitForMusic('day');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(() => window.cameraRequests), 0);
+  assert.ok(await page.getByRole('button', { name: 'Pause tour' }).isVisible());
+  assert.deepEqual(outsideRequests, []);
+});
+
+test('background music changes with the time of day and continues through a city selection', async () => {
+  await openExhibit();
+  await page.getByRole('button', { name: 'Pause tour' }).click();
+  await page.locator('#music-toggle').click();
+  await waitForMusic('day');
+
+  const panel = await openMap();
+  await panel.getByRole('button', { name: /Nighttime/ }).click();
+  await waitForMusic('night');
+  const audio = page.locator('#background-music');
+  assert.ok(await audio.evaluate(element => element.loop));
+  const before = await audio.evaluate(element => {
+    window.musicInterruptions = [];
+    element.addEventListener('pause', () => window.musicInterruptions.push('pause'));
+    element.addEventListener('loadstart', () => window.musicInterruptions.push('load'));
+    return element.currentTime;
+  });
+
+  const place = places[0];
+  await panel.getByRole('button', { name: place.city, exact: true }).click();
+  await checkSavedNeighborhood(place);
+  await waitForMusic('night');
+  assert.ok(await audio.evaluate(element => element.currentTime) >= before);
+  assert.deepEqual(await page.evaluate(() => window.musicInterruptions), []);
+
+  await openMap();
+  await panel.getByRole('button', { name: /Daytime/ }).click();
+  await waitForMusic('day');
+  assert.deepEqual(outsideRequests, []);
+});
+
+test('background music can be retried after a track fails to load', async () => {
+  await page.route(musicTracks.day, route => route.fulfill({ status: 404, body: '' }), { times: 1 });
+  await openExhibit();
+  const toggle = page.getByRole('button', { name: 'Music' });
+  await toggle.click();
+  await toggle.getByText('Retry', { exact: true }).waitFor();
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  assert.ok(await page.locator('#background-music').evaluate(element => element.paused));
+  assert.match(await page.locator('#music-status').textContent(), /try again/);
+
+  await toggle.click();
+  await waitForMusic('day');
+  assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#music-status').textContent(), '');
+});
+
 test('all six places can be picked without search or any external request', async () => {
   await openExhibit();
   await page.getByRole('button', { name: 'Pause tour' }).click();
@@ -247,6 +354,7 @@ async function mockHandRecognizer() {
       track: null,
       motion: null,
       heights: [],
+      recognizerStarts: 0,
       result: { landmarks: [], gestures: [], handedness: [] },
       read(time) {
         const motion = testInput.motion;
@@ -272,7 +380,8 @@ async function mockHandRecognizer() {
       }
     };
     window.handTrackingTest = testInput;
-    navigator.mediaDevices.getUserMedia = async () => {
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      testInput.constraints = constraints;
       const source = document.createElement('canvas');
       source.width = 320;
       source.height = 240;
@@ -316,6 +425,8 @@ async function mockHandRecognizer() {
       export const GestureRecognizer = {
         async createFromOptions(_files, options) {
           if (options.runningMode !== 'VIDEO' || options.numHands !== 2) throw new Error('Expected two-hand video recognition');
+          window.handTrackingTest.recognizerStarts++;
+          window.handTrackingTest.thresholds = [options.minHandDetectionConfidence, options.minHandPresenceConfidence, options.minTrackingConfidence];
           return { recognizeForVideo(_video, time) { return window.handTrackingTest.read(time); }, close() {} };
         }
       };
@@ -342,6 +453,24 @@ async function mockHandRecognizer() {
   };
 }
 
+test('camera restarts reuse one recognizer and show the measured video size and tracking rate', async () => {
+  await mockHandRecognizer();
+  await openExhibit();
+  await page.getByRole('button', { name: 'Hand controls' }).click();
+  const meter = page.locator('#preview-label');
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole('button', { name: 'Start camera' }).click();
+    await page.getByText(/^320 × 240 · [1-9][0-9]* tracking fps · 0 hands$/).waitFor({ timeout: 8000 });
+    const camera = await page.evaluate(() => {
+      const { recognizerStarts, thresholds, constraints } = window.handTrackingTest;
+      return { recognizerStarts, thresholds, fps: constraints.video.frameRate.ideal };
+    });
+    assert.deepEqual(camera, { recognizerStarts: 1, thresholds: [.5, .5, .5], fps: 30 });
+    await page.getByRole('button', { name: 'Stop camera' }).click();
+    assert.equal(await meter.textContent(), 'Camera is off');
+  }
+});
+
 async function startTestCamera() {
   await page.getByRole('button', { name: 'Hand controls' }).click();
   await page.getByRole('button', { name: 'Start camera' }).click();
@@ -366,6 +495,7 @@ for (const place of [null, places[0]]) {
     const palm = place ? { gesture: 'None', sideways: true } : { gesture: 'Open_Palm' };
     const move = (from, to, options) => feed(from, to, { ...palm, ...options });
     const height = async () => Number(await page.locator('#height').inputValue());
+    const heightHint = page.locator('#hand-hint-text');
     const forestSlider = page.locator('#forest');
     const forest = async () => Number(await forestSlider.inputValue());
     const keepsHeight = (samples, expected, message) => {
@@ -394,6 +524,7 @@ for (const place of [null, places[0]]) {
     for (const stroke of [1, 2]) {
       await Promise.all([move(start, lifted), showHint('lifting')]);
       const raised = await height();
+      assert.equal(await heightHint.textContent(), 'Building height ' + raised + '%');
       assert.ok(raised > level + 3, 'Lift ' + stroke + ' raises the buildings from the same starting position');
       keepsHeight(await move(lifted, start, { duration: 230 }), raised, 'Quick downward return ' + stroke + ' preserves height');
       level = raised;
@@ -416,6 +547,7 @@ for (const place of [null, places[0]]) {
     keepsHeight(await move(bottom, bottom, { duration: 850 }), level, 'The pause before reversing does not move the buildings');
     await Promise.all([move(bottom, pressed), showHint('lowering')]);
     const lowered = await height();
+    assert.equal(await heightHint.textContent(), 'Building height ' + lowered + '%');
     assert.ok(lowered < level - 3, 'After pausing, a downward press lowers the buildings');
     keepsHeight(await move(pressed, start, { duration: 230 }), lowered, 'A quick upward return after pressing preserves height');
     keepsHeight(await move(start, start, { duration: 850 }), lowered, 'No height drifts when the hand stops moving');

@@ -13,6 +13,12 @@
     <header class="topbar">
       <div class="brand"><span class="brand-icon" aria-hidden="true"></span><strong>PIXEL CITY</strong></div>
       <div class="entry-buttons">
+        <button id="music-toggle" type="button" aria-label="Music" aria-pressed="false" aria-describedby="music-status" title="Music">
+          <span class="music-symbol" aria-hidden="true"><span class="music-note"></span></span>
+          <span class="music-caption">Music</span>
+          <span id="music-state" aria-hidden="true">Off</span>
+        </button>
+        <span id="music-status" role="status"></span>
         <button id="help-toggle" type="button" aria-controls="help" aria-expanded="false">Hand controls</button>
         <button id="map-toggle" type="button" aria-controls="map-panel" aria-expanded="false">Explore map</button>
       </div>
@@ -194,6 +200,7 @@
     <p id="graphics-detail"></p>
     <button id="reload-exhibit" type="button">Reload exhibit</button>
   </dialog>
+  <audio id="background-music" loop preload="none"></audio>
   <script type="module" src="start.js"></script>
 </body>
 </html>

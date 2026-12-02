@@ -40,6 +40,7 @@ Map extracts include source URLs, their release date, attribution and license in
 
 ## Interact
 
+- Select **Music** to hear the background soundtrack. Daytime plays *Canal Morning* and nighttime plays *Lantern Waltz*. Music loops through the tour and map views, pauses when the page is hidden and plays again when you return.
 - Open **Hand controls**, select **Start camera** and allow access. MediaPipe processes video frames on the device. Starting the tracker downloads its runtime and model, trying GPU and falling back to CPU if needed.
 - Hold one open hand flat, as if carrying a tray. Lift it in small repeated strokes to grow the skyline. Bring your hand back between lifts. Hold still for half a second to change direction, then press down in repeated strokes to lower the buildings. The return stroke keeps the current height. This works in imagined neighborhoods and real maps.
 - Hold two open hands in view. Spread them apart to zoom in or bring them together to zoom out. Move both in the same direction with a steady gap to pan. Zoom and pan work in imagined neighborhoods and real maps.

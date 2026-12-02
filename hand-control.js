@@ -32,11 +32,11 @@ async function downloadModel(signal) {
 }
 
 const hints = {
-  idle: 'Show one or two open hands.',
+  idle: 'Show a hand. Move closer if needed.',
   ready: 'Lift to grow. Press down to lower.',
   lifting: 'Lift again to grow. Pause to change direction.',
   lowering: 'Press again to lower. Pause to change direction.',
-  rest: 'Open your hand and hold it flat.',
+  rest: 'Open your palm and tilt it slightly toward the camera.',
   ambiguous: 'Open both hands to move the view.',
   'two-hands': 'Spread or close to zoom. Move together to pan.',
   zooming: 'Zooming the view.',
@@ -63,17 +63,39 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
   let running = false;
   let feedbackIdle = null;
   let feedbackUntil = 0;
+  let sampleStart = null;
+  let trackedFrames = 0;
+
+  function showCameraRate(now, handCount) {
+    if (sampleStart === null) {
+      sampleStart = now;
+      trackedFrames = 0;
+      return;
+    }
+    trackedFrames++;
+    const elapsed = now - sampleStart;
+    if (elapsed < 1000) return;
+    const fps = Math.round(trackedFrames * 1000 / elapsed);
+    const hands = handCount === 1 ? '1 hand' : handCount + ' hands';
+    label.textContent = video.videoWidth + ' × ' + video.videoHeight + ' · ' + fps + ' tracking fps · ' + hands;
+    sampleStart = now;
+    trackedFrames = 0;
+  }
 
   function showHint(state) {
-    if (!hint.hidden && hint.dataset.state === state) return;
-    hint.dataset.state = state;
-    hint.hidden = false;
-    hintText.textContent = hints[state];
-    status.textContent = hints[state];
+    if (hint.hidden || hint.dataset.state !== state) {
+      hint.dataset.state = state;
+      hint.hidden = false;
+      status.textContent = hints[state];
+    }
+    const heightGesture = state === 'lifting' || state === 'lowering';
+    const message = heightGesture ? 'Building height ' + Math.round(getHeight() * 100) + '%' : hints[state];
+    if (hintText.textContent !== message) hintText.textContent = message;
   }
 
   function reset() {
     mapper.reset();
+    sampleStart = null;
     feedbackIdle = null;
     if (running) showHint('idle');
   }
@@ -89,7 +111,8 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
     hint.hidden = true;
     lastVideo = -1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    label.style.display = '';
+    label.classList.remove('tracking');
+    label.textContent = 'Camera is off';
     button.textContent = 'Start camera';
     status.textContent = message;
   }
@@ -107,7 +130,10 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
         delegate: 'GPU'
       },
       runningMode: 'VIDEO',
-      numHands: 2
+      numHands: 2,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5
     };
     try {
       return await GestureRecognizer.createFromOptions(vision, options);
@@ -134,7 +160,10 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
     button.textContent = 'Cancel start';
     status.textContent = 'Waiting for camera access…';
     try {
-      const acquired = await mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+      const acquired = await mediaDevices.getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+        audio: false
+      });
       // The browser permission request can still resolve after the page cancels it.
       if (signal.aborted) {
         acquired.getTracks().forEach(track => track.stop());
@@ -159,7 +188,8 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
       await video.play();
       if (signal.aborted) return;
       running = true;
-      label.style.display = 'none';
+      label.classList.add('tracking');
+      label.textContent = 'Tracking…';
       button.textContent = 'Stop camera';
       showHint('idle');
     } catch (error) {
@@ -177,6 +207,7 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
     try {
       const result = tracker.recognizeForVideo(video, now);
       const hands = result.landmarks;
+      showCameraRate(now, hands.length);
       if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;

@@ -1,4 +1,5 @@
 const FINGER_BASES = [5, 9, 13, 17];
+const PALM_MATCH_POINTS = [0, 5, 8, 9, 12, 13, 16, 17, 20];
 const OTHER_POSES = new Set(['Pointing_Up', 'Thumb_Up', 'Thumb_Down', 'Victory', 'ILoveYou']);
 
 // Time in milliseconds and movement in fractions of the camera image.
@@ -13,6 +14,7 @@ const PAUSE_SPEED = 0.000004;
 const SIDEWAYS_TRAVEL = 0.018;
 const STROKE_START = 0.018;
 const CONFIRM_INTERVAL = 120;
+const RESUME_MAX_TRAVEL = 0.06;
 const LIFT_START = 0.013;
 const LIFT_RETURN = 0.009;
 const LIFT_STEP = 0.0035;
@@ -41,7 +43,7 @@ const hasLandmarks = points => Array.isArray(points) && points.length === 21 &&
   points.every(point => Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
     (point.z === undefined || Number.isFinite(point.z)));
 
-function isExtended(hand, base, palmAxis, palmSize) {
+function isExtended(hand, base, palmAxis, palmSize, relaxed = false) {
   const first = vector(hand[base], hand[base + 1]);
   const second = vector(hand[base + 1], hand[base + 2]);
   const third = vector(hand[base + 2], hand[base + 3]);
@@ -57,18 +59,25 @@ function isExtended(hand, base, palmAxis, palmSize) {
     (middleJoint >= 0.94 && tipJoint >= 0.70 && extension >= 0.94);
   const pinky = base === 17;
   // The little finger can splay farther from the wrist-to-middle-finger axis.
-  const alignment = pinky ? 0.52 : 0.60;
-  return middleJoint >= 0.76 && extendedTip && extension >= 0.91 &&
-    dot(finger, palmAxis) >= alignment * reach * palmSize &&
-    reach >= (pinky ? 0.42 : 0.51) * palmSize && reach <= 1.7 * palmSize;
+  const alignment = dot(finger, palmAxis) / (reach * palmSize);
+  if (reach < (pinky ? 0.42 : 0.51) * palmSize || reach > 1.7 * palmSize) return false;
+  if (relaxed) {
+    return middleJoint >= 0.90 && tipJoint >= 0.50 && extension >= 0.87 && alignment >= 0.45;
+  }
+  return middleJoint >= 0.76 && extendedTip && extension >= 0.91 && alignment >= (pinky ? 0.52 : 0.60);
 }
 
-function hasOpenPalmGeometry(hand) {
+function hasOpenPalmGeometry(hand, allowRelaxedTip = false) {
   const axis = vector(hand[0], hand[9]);
   const size = length(axis);
   const width = length(vector(hand[5], hand[17]));
-  return size > 0 && width >= 0.25 * size && width <= 1.7 * size &&
-    FINGER_BASES.every(base => isExtended(hand, base, axis, size));
+  if (size <= 0 || width < 0.25 * size || width > 1.7 * size) return false;
+  for (const base of FINGER_BASES) {
+    if (isExtended(hand, base, axis, size)) continue;
+    if (!allowRelaxedTip || !isExtended(hand, base, axis, size, true)) return false;
+    allowRelaxedTip = false;
+  }
+  return true;
 }
 
 function isIncompatiblePose(pose) {
@@ -85,9 +94,10 @@ function isOpenPalm(result, imageLandmarks, index) {
   const worldLandmarks = result.worldLandmarks?.[index];
   if (!hasLandmarks(worldLandmarks)) return hasOpenPalmGeometry(imageLandmarks);
   if (hasOpenPalmGeometry(worldLandmarks)) return true;
-  // World landmarks can distort a finger during sideways motion. A matching
-  // classification and straight fingers in the image can corroborate the pose.
-  return agrees && pose.score >= 0.55 && hasOpenPalmGeometry(imageLandmarks);
+  if (!hasOpenPalmGeometry(imageLandmarks)) return false;
+  // The image can corroborate an open palm when the world estimate bends one
+  // otherwise extended fingertip, even if the pose classifier reports None.
+  return (agrees && pose.score >= 0.55) || hasOpenPalmGeometry(worldLandmarks, true);
 }
 
 function palmSample(hand, handedness, time) {
@@ -112,6 +122,19 @@ function isDiscontinuous(previous, palm, frameInterval) {
     (previous.side && palm.side && previous.side !== palm.side) ||
     distance(previous, palm) > Math.min(0.22, 0.04 + 0.0012 * gap) ||
     (previous.scale > 0 && palm.scale > 0 && (scaleRatio < 0.7 || scaleRatio > 1.43));
+}
+
+function canResume(previous, now, interval) {
+  if (!previous) return false;
+  const gap = now - previous.time;
+  const limit = Math.min(PAIR_MOTION_WINDOW, Math.max(CONFIRM_INTERVAL, 2.5 * (interval ?? gap)));
+  return gap > 0 && gap <= limit;
+}
+
+function isSamePalm(a, b) {
+  if (a.incompatible || b.incompatible || (a.palm.side && b.palm.side && a.palm.side !== b.palm.side)) return false;
+  const tolerance = Math.min(0.02, 0.25 * Math.min(a.palm.scale, b.palm.scale));
+  return PALM_MATCH_POINTS.every(index => distance(a.points[index], b.points[index]) < tolerance);
 }
 
 function inFrame(palm) {
@@ -213,6 +236,7 @@ export function createGestureMapper() {
   const recent = [];
   let lastPalm = null;
   let frameInterval = null;
+  let singleInterrupted = false;
   let still = null;
   let origin = null;
   let lastAdvance = null;
@@ -245,10 +269,21 @@ export function createGestureMapper() {
     recent.length = 0;
     lastPalm = null;
     frameInterval = null;
+    singleInterrupted = false;
     still = null;
     direction = 0;
     wave = null;
     beginStroke(null);
+  }
+
+  function interruptSingle(now, palms = []) {
+    if (!canResume(lastPalm, now, frameInterval) ||
+        (palms.length && !palms.some(palm => !isDiscontinuous(lastPalm, palm, frameInterval)))) {
+      resetSingle();
+      return;
+    }
+    singleInterrupted = true;
+    wave = null;
   }
 
   function reset() {
@@ -299,20 +334,21 @@ export function createGestureMapper() {
 
   function updatePair(palms, now) {
     if (lastPalm) resetSingle();
-    if (distance(palms[0], palms[1]) < PAIR_MIN_SPREAD) {
-      pair = null;
-      return { state: 'two-hands' };
-    }
-    const matched = pair && matchHands(pair.previous, palms, pair.interval);
-    if (!matched) {
-      pair = { previous: palms, origin: null, since: now, interval: null };
+    const interrupted = pair?.interrupted;
+    const matched = pair && (!interrupted || canResume(pair.previous[0], now, pair.interval)) &&
+      matchHands(pair.previous, palms, pair.interval);
+    if (!matched || distance(palms[0], palms[1]) < PAIR_MIN_SPREAD ||
+        (interrupted && matched.some((palm, i) => distance(palm, pair.previous[i]) > RESUME_MAX_TRAVEL))) {
+      pair = { previous: palms, origin: null, since: now, interval: null, interrupted: false };
       return { state: 'two-hands' };
     }
 
     const elapsed = now - pair.previous[0].time;
     for (let i = 0; i < matched.length; i++) matched[i].side ??= pair.previous[i].side;
     pair.previous = matched;
-    pair.interval = pair.interval === null ? elapsed : 0.75 * pair.interval + 0.25 * elapsed;
+    pair.interrupted = false;
+    if (pair.interval === null) pair.interval = interrupted ? elapsed / 2 : elapsed;
+    else if (!interrupted) pair.interval = 0.75 * pair.interval + 0.25 * elapsed;
     if (now - pair.since < ENTRY_SETTLE) return { state: 'two-hands' };
     const motionWindow = Math.max(PAIR_MOTION_WINDOW, 2 * pair.interval);
     if (!pair.origin || now - pair.origin[0].time > motionWindow) {
@@ -326,14 +362,18 @@ export function createGestureMapper() {
 
   function updateSingle(palm, now, currentHeight, currentForest) {
     const previous = lastPalm;
-    if (!previous || isDiscontinuous(previous, palm, frameInterval)) {
+    const interrupted = singleInterrupted;
+    if (!previous || isDiscontinuous(previous, palm, frameInterval) ||
+        (interrupted && (!canResume(previous, now, frameInterval) || distance(previous, palm) > RESUME_MAX_TRAVEL))) {
       resetSingle();
       lastPalm = still = palm;
       return { state: 'ready' };
     }
+    singleInterrupted = false;
     palm.side ??= previous.side;
     const elapsed = now - previous.time;
-    frameInterval = frameInterval === null ? elapsed : 0.75 * frameInterval + 0.25 * elapsed;
+    if (frameInterval === null) frameInterval = interrupted ? elapsed / 2 : elapsed;
+    else if (!interrupted) frameInterval = 0.75 * frameInterval + 0.25 * elapsed;
     lastPalm = palm;
     recent.push(palm);
     while (now - recent[0].time > DIRECTION_PAUSE) recent.shift();
@@ -352,6 +392,7 @@ export function createGestureMapper() {
       }
       return { state: 'ready' };
     }
+    if (!wave) startWave(palm);
     if (completesWave(palm, previous)) {
       beginStroke(palm);
       if (!Number.isFinite(currentForest)) return { state: 'waving' };
@@ -376,7 +417,7 @@ export function createGestureMapper() {
     const lifting = strokeDirection > 0;
     const travel = strokeDirection * vertical;
     const previousTravel = strokeDirection * (origin.y - previous.y);
-    const needsConfirmation = elapsed <= CONFIRM_INTERVAL;
+    const needsConfirmation = interrupted || elapsed <= CONFIRM_INTERVAL;
     const fullStroke = travel >= STROKE_START + HEIGHT_STEP;
     const small = lifting && travel < 2 * STROKE_START;
     // A sudden extra jump needs another sample, even during a lift.
@@ -429,32 +470,49 @@ export function createGestureMapper() {
 
   function update(result, now, currentHeight, currentForest) {
     const hands = result?.landmarks ?? [];
-    if (hands.length === 2 && Number.isFinite(now) &&
-        hands.every((hand, i) => hasLandmarks(hand) && isOpenPalm(result, hand, i))) {
-      const palms = hands.map((hand, i) => palmSample(hand, result.handedness?.[i]?.[0], now));
-      if (palms.every(inFrame)) return updatePair(palms, now);
-    }
-
-    pair = null;
-    if (hands.length !== 1 || !hasLandmarks(hands[0]) ||
-        !Number.isFinite(now) || !Number.isFinite(currentHeight)) {
+    if (hands.length > 2 || !Number.isFinite(now)) {
+      pair = null;
       resetSingle();
       return { state: hands.length > 1 ? 'ambiguous' : 'idle' };
     }
-    const palm = palmSample(hands[0], result.handedness?.[0]?.[0], now);
-    if (!inFrame(palm)) {
-      resetSingle();
-      return { state: 'idle' };
+    const observations = hands.flatMap((points, i) => {
+      if (!hasLandmarks(points)) return [];
+      const palm = palmSample(points, result.handedness?.[i]?.[0], now);
+      return inFrame(palm) ? [{
+        points,
+        palm,
+        open: isOpenPalm(result, points, i),
+        incompatible: isIncompatiblePose(result.gestures?.[i]?.[0])
+      }] : [];
+    });
+    let [first, second] = observations;
+    if (second && isSamePalm(first, second)) {
+      // Prefer the confirmed palm, then the wrist nearest the previous sample.
+      if ((!first.open && second.open) ||
+          (first.open === second.open && lastPalm && distance(lastPalm, second.palm) < distance(lastPalm, first.palm))) {
+        first = second;
+      }
+      second = undefined;
     }
-    if (!isOpenPalm(result, hands[0], 0)) {
-      // A brief pose flicker can interrupt a flat palm at the top of a lift.
-      // Keep its baseline without acting on the unconfirmed sample.
-      if (!origin || now - lastPalm.time > CONFIRM_INTERVAL ||
-          isIncompatiblePose(result.gestures?.[0]?.[0]) ||
-          isDiscontinuous(lastPalm, palm, frameInterval)) resetSingle();
-      return { state: 'rest' };
+    if (first?.open && second?.open) return updatePair([first.palm, second.palm], now);
+
+    const incompatible = first?.incompatible || second?.incompatible;
+    if (pair && !incompatible && canResume(pair.previous[0], now, pair.interval)) {
+      // A briefly missing or uncertain hand still belongs to the pair. Wait
+      // for two confirmed wrists before applying motion or changing modes.
+      pair.interrupted = true;
+      return { state: second ? 'ambiguous' : 'two-hands' };
     }
-    return updateSingle(palm, now, currentHeight, currentForest);
+    pair = null;
+
+    if (incompatible || !Number.isFinite(currentHeight)) resetSingle();
+    else if (second) interruptSingle(now, [first.palm, second.palm]);
+    else if (!first?.open) interruptSingle(now, first ? [first.palm] : []);
+
+    if (second) return { state: 'ambiguous' };
+    if (!first || !Number.isFinite(currentHeight)) return { state: 'idle' };
+    if (!first.open) return { state: 'rest' };
+    return updateSingle(first.palm, now, currentHeight, currentForest);
   }
 
   return { reset, update };
