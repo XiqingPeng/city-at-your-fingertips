@@ -245,10 +245,11 @@ function applyGesture(mapped, now) {
   if (mapped.height !== undefined) {
     setTarget('height', mapped.height);
     current.height = target.height;
-  } else if (mapped.state === 'waving') {
+  } else if (mapped.state === 'greening' || mapped.state === 'building') {
     if (studio.isReal()) return 'forest-unavailable';
-    if (mapped.forest === undefined) return 'forest-full';
+    if (mapped.forest === undefined) return;
     setTarget('forest', mapped.forest);
+    setTarget('density', mapped.density);
   } else if (mapped.zoomDelta !== undefined) {
     offset.copy(camera.position).sub(controls.target);
     const distance = THREE.MathUtils.clamp(
@@ -266,8 +267,9 @@ function applyGesture(mapped, now) {
 }
 
 handControls = setupHandControls({
-  getHeight: () => current.height,
-  getForest: () => target.forest,
+  getScene: () => (studio.isReal()
+    ? { height: current.height }
+    : { height: current.height, forest: target.forest, density: target.density }),
   applyGesture
 });
 

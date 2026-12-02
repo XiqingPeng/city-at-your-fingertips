@@ -33,20 +33,20 @@ async function downloadModel(signal) {
 
 const hints = {
   idle: 'Show a hand. Move closer if needed.',
-  ready: 'Raise your open hand to grow. Lower it to shrink.',
-  lifting: 'Growing. Make a fist to hold the height.',
-  lowering: 'Lowering. Make a fist to hold the height.',
-  rest: 'Height held. Open your hand to continue.',
+  ready: 'Pump up to grow, press down to lower. Sweep left for trees, right for city.',
+  lifting: 'Keep lifting to grow. Hold still to change direction.',
+  lowering: 'Keep pressing to lower. Hold still to change direction.',
+  greening: 'Keep sweeping left for more trees.',
+  building: 'Keep sweeping right for more city.',
+  rest: 'Open your hand to continue.',
   ambiguous: 'Open both hands to move the view.',
   'two-hands': 'Spread or close to zoom. Move together to pan.',
   zooming: 'Zooming the view.',
   panning: 'Panning the view.',
-  waving: 'Forest growing.',
-  'forest-full': 'Forest is full.',
-  'forest-unavailable': 'Forest cover can change in imagined neighborhoods.'
+  'forest-unavailable': 'Trees and city blend in imagined neighborhoods.'
 };
 
-export function setupHandControls({ getHeight, getForest, applyGesture }) {
+export function setupHandControls({ getScene, applyGesture }) {
   const button = document.querySelector('#camera');
   const status = document.querySelector('#status');
   const video = document.querySelector('#video');
@@ -89,7 +89,7 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
       status.textContent = hints[state];
     }
     const heightGesture = state === 'lifting' || state === 'lowering';
-    const message = heightGesture ? 'Building height ' + Math.round(getHeight() * 100) + '%' : hints[state];
+    const message = heightGesture ? 'Building height ' + Math.round(getScene().height * 100) + '%' : hints[state];
     if (hintText.textContent !== message) hintText.textContent = message;
   }
 
@@ -219,13 +219,10 @@ export function setupHandControls({ getHeight, getForest, applyGesture }) {
         ctx.arc(point.x * canvas.width, point.y * canvas.height, 4, 0, Math.PI * 2);
         ctx.fill();
       }
-      const mapped = mapper.update(result, now, getHeight(), getForest());
+      const mapped = mapper.update(result, now, getScene());
       const state = applyGesture(mapped, now) ?? mapped.state;
-      // Camera steps and completed waves can report movement on a single frame.
-      if (mapped.state === 'waving') {
-        feedbackIdle = 'ready';
-        feedbackUntil = now + 500;
-      } else if (state === 'zooming' || state === 'panning') {
+      // Camera steps can report movement on a single frame.
+      if (state === 'zooming' || state === 'panning') {
         feedbackIdle = 'two-hands';
         feedbackUntil = now + 250;
       } else if (state === feedbackIdle && now < feedbackUntil) {

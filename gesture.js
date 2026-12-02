@@ -3,15 +3,14 @@ const FINGERS = [[6, 8], [10, 12], [14, 16], [18, 20]];
 const PALM_POINTS = [0, 5, 9, 13, 17];
 
 const LOST_GRACE = 350;        // Keep the current hand through short tracking dropouts.
-const SMOOTHING = 0.45;        // Weight of the newest sample in the palm filter.
-const HEIGHT_GAIN = 2.4;       // Moving 40% of the image covers the full height range.
-const HEIGHT_EPSILON = 0.004;
-const HORIZONTAL_RATIO = 1.8;  // Mostly sideways motion does not change height.
-const WAVE_AMPLITUDE = 0.05;
-const WAVE_WINDOW = 1200;
-const WAVE_REVERSALS = 2;
-const WAVE_COOLDOWN = 700;
-const FOREST_STEP = 0.075;
+const SMOOTHING = 0.35;        // Weight of the newest sample in the palm filter.
+const JITTER = 0.0015;         // Per-frame palm movement below this is noise.
+const AXIS_RATIO = 1.5;        // A frame counts for one axis when it clearly dominates.
+const ARM_TRAVEL = 0.035;      // Travel that picks a direction after a pause.
+const STILL_RANGE = 0.015;
+const STILL_TIME = 600;        // Holding still this long lets the next stroke pick a new direction.
+const HEIGHT_GAIN = 1.1;       // Each lift of 10% of the image adds about 11% height.
+const BLEND_GAIN = 0.9;        // Each sweep of 10% of the image shifts about 9% between trees and city.
 const PAIR_MIN_SPREAD = 0.06;
 const ZOOM_STEP = 0.008;
 const ZOOM_GAIN = 1.7;
@@ -49,43 +48,22 @@ export function createGestureMapper() {
   let single = null;
   let pair = null;
   let lastSeen = -Infinity;
-  let lastWave = -Infinity;
 
   function reset() {
     single = null;
     pair = null;
     lastSeen = -Infinity;
-    lastWave = -Infinity;
   }
 
-  function updateWave(palm, now) {
-    const wave = single.wave;
-    const dx = palm.x - wave.extreme;
-    if (!wave.direction) {
-      if (Math.abs(dx) >= WAVE_AMPLITUDE) {
-        wave.direction = Math.sign(dx);
-        wave.extreme = palm.x;
-        wave.turns = [];
-      }
-      return false;
-    }
-    if (Math.sign(dx) === wave.direction) {
-      wave.extreme = palm.x;
-    } else if (Math.abs(dx) >= WAVE_AMPLITUDE) {
-      wave.direction = -wave.direction;
-      wave.extreme = palm.x;
-      wave.turns.push(now);
-    }
-    wave.turns = wave.turns.filter(time => now - time <= WAVE_WINDOW);
-    if (wave.turns.length >= WAVE_REVERSALS && now - lastWave >= WAVE_COOLDOWN) {
-      lastWave = now;
-      wave.turns = [];
-      return true;
-    }
-    return false;
+  function rearm(palm, now) {
+    single.vertical = 0;
+    single.horizontal = 0;
+    single.verticalTravel = 0;
+    single.horizontalTravel = 0;
+    single.still = { x: palm.x, y: palm.y, time: now };
   }
 
-  function updateSingle(hand, kind, now, currentHeight, currentForest) {
+  function updateSingle(hand, kind, now, scene) {
     const raw = palmCenter(hand);
     const wasOpen = single?.open;
     // Hysteresis: an uncertain pose keeps whatever the hand was doing.
@@ -95,14 +73,9 @@ export function createGestureMapper() {
       return { state: 'rest' };
     }
     if (!single || !single.open || distance(single.palm, raw) > 0.25) {
-      // Anchor on entry or when the palm reopens, so the skyline never jumps.
-      single = {
-        open: true,
-        palm: raw,
-        anchorY: raw.y,
-        anchorHeight: currentHeight,
-        wave: { direction: 0, extreme: raw.x, turns: [] }
-      };
+      // A new or reopened palm picks its direction from its first stroke.
+      single = { open: true, palm: raw };
+      rearm(raw, now);
       return { state: 'ready' };
     }
 
@@ -112,28 +85,51 @@ export function createGestureMapper() {
       y: previous.y + SMOOTHING * (raw.y - previous.y)
     };
     single.palm = palm;
-    const dx = palm.x - previous.x;
-    const dy = palm.y - previous.y;
-    // Sideways motion (a wave) slides the anchor so height stays put.
-    if (Math.abs(dx) > HORIZONTAL_RATIO * Math.abs(dy)) single.anchorY += dy;
 
-    if (updateWave(palm, now)) {
-      single.anchorY = palm.y;
-      single.anchorHeight = currentHeight;
-      if (!Number.isFinite(currentForest)) return { state: 'waving' };
-      const forest = clamp(currentForest + FOREST_STEP);
-      return forest === currentForest ? { state: 'waving' } : { state: 'waving', forest };
+    if (Math.abs(palm.x - single.still.x) > STILL_RANGE || Math.abs(palm.y - single.still.y) > STILL_RANGE) {
+      single.still = { x: palm.x, y: palm.y, time: now };
+    } else if (now - single.still.time >= STILL_TIME && (single.vertical || single.horizontal)) {
+      rearm(palm, now);
+      return { state: 'ready' };
     }
 
-    let height = clamp(single.anchorHeight + (single.anchorY - palm.y) * HEIGHT_GAIN);
-    // Re-anchor at the limits so reversing direction responds immediately.
-    if (height === 0 || height === 1) {
-      single.anchorHeight = height;
-      single.anchorY = palm.y;
+    const up = previous.y - palm.y;
+    // The preview is mirrored, so the visitor's left is increasing image x.
+    const left = palm.x - previous.x;
+    const vertical = Math.abs(up) >= JITTER && Math.abs(up) > AXIS_RATIO * Math.abs(left);
+    const horizontal = Math.abs(left) >= JITTER && Math.abs(left) > AXIS_RATIO * Math.abs(up);
+
+    if (vertical && Number.isFinite(scene.height)) {
+      if (!single.vertical) {
+        single.verticalTravel += up;
+        if (Math.abs(single.verticalTravel) < ARM_TRAVEL) return { state: 'ready' };
+        single.vertical = Math.sign(single.verticalTravel);
+      }
+      const state = single.vertical > 0 ? 'lifting' : 'lowering';
+      // Only strokes in the chosen direction count. The return stroke keeps the height.
+      if (Math.sign(up) !== single.vertical) return { state };
+      const height = clamp(scene.height + HEIGHT_GAIN * up);
+      return height === scene.height ? { state } : { state, height };
     }
-    const change = height - currentHeight;
-    if (Math.abs(change) < HEIGHT_EPSILON) return { state: 'ready' };
-    return { state: change > 0 ? 'lifting' : 'lowering', height };
+
+    if (horizontal) {
+      if (!single.horizontal) {
+        single.horizontalTravel += left;
+        if (Math.abs(single.horizontalTravel) < ARM_TRAVEL) return { state: 'ready' };
+        single.horizontal = Math.sign(single.horizontalTravel);
+      }
+      const state = single.horizontal > 0 ? 'greening' : 'building';
+      if (Math.sign(left) !== single.horizontal) return { state };
+      if (!Number.isFinite(scene.forest) || !Number.isFinite(scene.density)) return { state };
+      const shift = BLEND_GAIN * Math.abs(left) * single.horizontal;
+      const forest = clamp(scene.forest + shift);
+      const density = clamp(scene.density - shift);
+      if (forest === scene.forest && density === scene.density) return { state };
+      return { state, forest, density };
+    }
+
+    return { state: single.vertical > 0 ? 'lifting' : single.vertical < 0 ? 'lowering' :
+      single.horizontal > 0 ? 'greening' : single.horizontal < 0 ? 'building' : 'ready' };
   }
 
   function updatePair(hands) {
@@ -160,7 +156,7 @@ export function createGestureMapper() {
     return { state: 'two-hands' };
   }
 
-  function update(result, now, currentHeight, currentForest) {
+  function update(result, now, scene = {}) {
     const all = result?.landmarks ?? [];
     if (!Number.isFinite(now)) return { state: 'idle' };
     const hands = [];
@@ -183,8 +179,7 @@ export function createGestureMapper() {
     }
 
     pair = null;
-    if (!Number.isFinite(currentHeight)) return { state: 'idle' };
-    return updateSingle(hands[0].points, hands[0].kind, now, currentHeight, currentForest);
+    return updateSingle(hands[0].points, hands[0].kind, now, scene);
   }
 
   return { reset, update };
